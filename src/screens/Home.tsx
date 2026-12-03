@@ -1,0 +1,219 @@
+import { useEffect, useMemo, useState } from 'react';
+import * as store from '../data/store';
+import { useAction, useApp } from '../state';
+import { NumLink, PageHead, Stat, Icon } from '../components/ui';
+import { ActivityItem } from '../components/ActivityItem';
+import { activeOffices, countsByOffice, sortOffices, sum, updatedSince } from '../lib/stats';
+import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util';
+import type { Activity, Office } from '../data/types';
+import { OfficePage } from './OfficePage';
+import { S } from '../strings';
+import { ROLE_LABEL } from '../data/types';
+
+export function Home() {
+  const { model } = useApp();
+  if (model.me.role === 'BM') {
+    if (!model.me.officeId || !model.officeById.has(model.me.officeId))
+      return <p className="text-muted">Your account is not linked to an active branch. Ask HO HRM to check your user settings.</p>;
+    return <OfficePage officeId={model.me.officeId} />;
+  }
+  if (model.me.role === 'Admin') return <AdminHome />;
+  return <ManagerHome />;
+}
+
+function ManagerHome() {
+  const { model, nav } = useApp();
+  const [staleOnly, setStale] = useState(false);
+  const counts = useMemo(() => countsByOffice(model), [model]);
+  const offices = sortOffices(model, activeOffices(model));
+  const stale = model.settings.staleDays;
+  const isStale = (o: Office) => {
+    const d = daysSince(lastTouch(o));
+    return d === null || d > stale;
+  };
+  const total = sum(offices.map((o) => counts.get(o.id)!));
+  const staleCount = offices.filter(isStale).length;
+  const shown = staleOnly ? offices.filter(isStale) : offices;
+  const me = model.me;
+  const scope = me.areaId ? model.areaById.get(me.areaId)?.name : me.regionId ? model.regionById.get(me.regionId)?.name : 'All Regions';
+  const showArea = me.role === 'RM' || me.role === 'HRA';
+
+  return (
+    <>
+      <PageHead
+        eyebrow={ROLE_LABEL[me.role]}
+        title={scope}
+        sub={me.role === 'HRA' ? `${offices.length} offices. You can transfer staff between them; open an office and press Transfer, or use the Transfers page.` : `${offices.length} offices in your scope`}
+        actions={me.role === 'HRA' ? <button className="btn btn-primary" onClick={() => nav({ page: 'transfers' })}>Transfers</button> : undefined}
+      />
+      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <Stat label="Staff" value={total.total.toLocaleString('en-US')} />
+        <Stat label="PME" value={total.pme} tone="pme" />
+        <Stat label="PMF" value={total.pmf} tone="pmf" />
+        <Stat label="Common" value={total.common} tone="common" />
+        <Stat label="Offices" value={offices.length} />
+        <Stat label={`Not updated in ${stale} days`} value={staleCount} tone={staleCount ? 'danger' : 'ok'} onClick={() => setStale((s) => !s)} sub={staleOnly ? 'Showing these only' : 'Tap to filter'} />
+      </div>
+
+      <div className="panel">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+          <h2 className="font-display font-semibold">Offices</h2>
+          <label className="flex items-center gap-2 text-sm">
+            <input id="stale-only" type="checkbox" checked={staleOnly} onChange={(e) => setStale(e.target.checked)} className="h-4 w-4" />
+            Only offices not updated in {stale} days
+          </label>
+        </div>
+        <div className="tbl-wrap max-h-[70vh]">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Office</th>
+                {showArea && <th>Area</th>}
+                <th className="text-right">Staff</th>
+                <th className="text-right">PME</th>
+                <th className="text-right">PMF</th>
+                <th className="text-right">Common</th>
+                <th>Last updated</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((o) => {
+                const c = counts.get(o.id)!;
+                const d = daysSince(lastTouch(o));
+                return (
+                  <tr key={o.id}>
+                    <td className="min-w-[12rem]">
+                      <button className="link text-left font-medium" onClick={() => nav({ page: 'office', id: o.id })}>{model.label(o)}</button>
+                      {o.type !== 'Branch' && <div className="text-xs text-muted">{o.type}</div>}
+                    </td>
+                    {showArea && <td className="whitespace-nowrap text-muted">{o.type === 'Region Office' ? '—' : model.areaById.get(o.areaId!)?.name}</td>}
+                    <td className="num text-right font-medium">{c.total}</td>
+                    <td className="num text-right">{c.pme}</td>
+                    <td className="num text-right">{c.pmf}</td>
+                    <td className="num text-right">{c.common}</td>
+                    <td className="whitespace-nowrap">{o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : <span className="text-muted">{S.never}</span>}</td>
+                    <td className="whitespace-nowrap">
+                      {d === null ? (
+                        <span className="chip bg-danger-soft text-danger">Never updated</span>
+                      ) : d > stale ? (
+                        <span className="chip bg-danger-soft text-danger">Not updated in {d} days</span>
+                      ) : (
+                        <span className="chip bg-ok/10 text-ok">{d === 0 ? 'Today' : `${d} day${d === 1 ? '' : 's'} ago`}</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!shown.length && (
+                <tr><td colSpan={8} className="py-6 text-center text-muted">Every office has been updated or reviewed in the last {stale} days.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function AdminHome() {
+  const { model, nav, setSummaryFilter, version } = useApp();
+  const act = useAction();
+  const [feed, setFeed] = useState<Activity[]>([]);
+  useEffect(() => {
+    store.listActivity({ limit: 15 }).then(setFeed);
+  }, [version]);
+  const counts = useMemo(() => countsByOffice(model), [model]);
+  const offices = activeOffices(model);
+  const t = sum(offices.map((o) => counts.get(o.id)!));
+  const since = firstOfMonthYmd();
+  const updated = offices.filter((o) => updatedSince(o, since)).length;
+  const never = offices.filter((o) => !lastTouch(o)).length;
+
+  const regionRows = model.regions.map((r) => {
+    const os = offices.filter((o) => o.regionId === r.id);
+    return { r, c: sum(os.map((o) => counts.get(o.id)!)), upd: os.filter((o) => updatedSince(o, since)).length, n: os.length };
+  });
+  const maxStaff = Math.max(1, ...regionRows.map((x) => x.c.total));
+
+  const openOfficeSummary = (notUpdatedOnly: boolean) => {
+    setSummaryFilter({ regionId: '', areaId: '', type: '', since, notUpdatedOnly });
+    nav({ page: 'summary', tab: 'office' });
+  };
+
+  return (
+    <>
+      <PageHead eyebrow="HO HRM · Admin" title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
+      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
+        <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
+        <Stat label="PMF" value={t.pmf.toLocaleString('en-US')} tone="pmf" />
+        <Stat label="Common" value={t.common.toLocaleString('en-US')} tone="common" />
+        <Stat label="Updated this month" value={`${updated} / ${offices.length}`} tone={updated === offices.length ? 'ok' : undefined} onClick={() => openOfficeSummary(false)} sub="Changed or reviewed" />
+        <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
+        <section className="panel min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <h2 className="font-display font-semibold">Latest changes {model.unread > 0 && <span className="chip ml-1 bg-danger text-white">{model.unread} unread</span>}</h2>
+            <div className="flex gap-2">
+              <button className="btn btn-sm" disabled={!model.unread} onClick={() => act(() => store.markRead('all'))}>{S.markAllRead}</button>
+              <button className="btn btn-sm" onClick={() => nav({ page: 'activity' })}>Activity log</button>
+            </div>
+          </div>
+          <div className="divide-y divide-line px-3">
+            {feed.length === 0 && <p className="py-6 text-center text-sm text-muted">No changes yet. When a Branch Manager saves, it appears here straight away.</p>}
+            {feed.map((a) => (
+              <div key={a.id} className={cls(!a.readByAdmin && '-mx-3 border-l-2 border-l-brand bg-brand-soft/40 px-3')}>
+                <ActivityItem a={a} onMarkRead={() => act(() => store.markRead([a.id]))} />
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          <section className="panel">
+            <div className="border-b border-line px-3 py-2"><h2 className="font-display font-semibold">Regions</h2></div>
+            <div className="tbl-wrap max-h-[440px]">
+              <table className="tbl">
+                <thead><tr><th>Region</th><th className="text-right">Staff</th><th>Updated</th></tr></thead>
+                <tbody>
+                  {regionRows.map(({ r, c, upd, n }) => (
+                    <tr key={r.id}>
+                      <td className="whitespace-nowrap">
+                        <button className="link" onClick={() => { setSummaryFilter({ regionId: r.id, areaId: '' }); nav({ page: 'summary', tab: 'area' }); }}>{r.name.replace(/ Region$/, '')}</button>
+                        <div className="mt-1 h-1 rounded bg-sunken" aria-hidden="true">
+                          <div className="h-1 rounded bg-brand/60" style={{ width: `${(c.total / maxStaff) * 100}%` }} />
+                        </div>
+                      </td>
+                      <td className="text-right"><NumLink n={c.total} /></td>
+                      <td className="num whitespace-nowrap text-muted"><span className={cls(upd === n ? 'text-ok' : upd === 0 ? 'text-danger' : 'text-ink')}>{upd}</span> / {n}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <section className="panel p-3">
+            <h2 className="mb-2 font-display font-semibold">Quick links</h2>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                ['Region Summary', () => nav({ page: 'summary', tab: 'region' })],
+                ['Designation Summary', () => nav({ page: 'summary', tab: 'designation' })],
+                ['Offices not updated', () => openOfficeSummary(true)],
+                ['Import Excel', () => nav({ page: 'admin', tab: 'data' })],
+                ['Users', () => nav({ page: 'admin', tab: 'users' })],
+                ['Offices', () => nav({ page: 'admin', tab: 'offices' })],
+              ].map(([l, f]) => (
+                <button key={l as string} className="btn justify-between" onClick={f as () => void}>
+                  {l as string} <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    </>
+  );
+}

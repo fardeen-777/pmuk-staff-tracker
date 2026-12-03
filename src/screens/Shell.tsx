@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from 'react';
+import * as store from '../data/store';
+import { useAction, useApp, type Route } from '../state';
+import { S } from '../strings';
+import { Field, Icon, Modal } from '../components/ui';
+import { ActivityItem } from '../components/ActivityItem';
+import { Mark } from './Login';
+import { cls } from '../lib/util';
+import { ROLE_LABEL, type Activity } from '../data/types';
+import { LeavePage } from './LeavePage';
+import { TransfersPage } from './TransfersPage';
+import { Home } from './Home';
+import { OfficePage } from './OfficePage';
+import { SearchPage, useSearch, SearchResults } from './Search';
+import { Summaries } from './Summaries';
+import { ActivityPage } from './ActivityPage';
+import { AdminPage } from './Admin';
+
+export function Shell() {
+  const { model, route, nav, logout, toasts, dismissToast, liveActivity, toast } = useApp();
+  const [menu, setMenu] = useState(false);
+  const me = model.me;
+  const [pw, setPw] = useState<'ask' | 'force' | null>(
+    // HO logins with a temporary password always; staff logins on the default password when Admin turns it on
+    me.passwordIsDefault && (!me.staffRef || model.settings.forcePasswordChange) ? 'force' : null,
+  );
+  const scope =
+    me.role === 'Admin' ? 'HO HRM · all offices'
+      : me.officeId ? model.label(me.officeId)
+        : me.areaId ? model.areaById.get(me.areaId)?.name
+          : me.regionId ? model.regionById.get(me.regionId)?.name
+            : 'All Regions';
+  const manager = me.role === 'Admin' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
+
+  // live notification toast for the Admin
+  const seen = useRef(0);
+  useEffect(() => {
+    if (liveActivity.length > seen.current) {
+      liveActivity.slice(0, liveActivity.length - seen.current).reverse().forEach((a) => toast(<ActivityItem a={a} compact />, 'info'));
+    }
+    seen.current = liveActivity.length;
+  }, [liveActivity, toast]);
+
+  const items: { label: string; route: Route; show: boolean; match: (r: Route) => boolean }[] = [
+    { label: S.navHome, route: { page: 'home' }, show: true, match: (r) => r.page === 'home' || (me.role === 'BM' && r.page === 'office') },
+    { label: S.navSearch, route: { page: 'search' }, show: manager, match: (r) => r.page === 'search' },
+    { label: S.navSummaries, route: { page: 'summary', tab: 'region' }, show: manager, match: (r) => r.page === 'summary' },
+    { label: 'Leave', route: { page: 'leave' }, show: true, match: (r) => r.page === 'leave' },
+    { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
+    { label: S.navActivity, route: { page: 'activity' }, show: manager, match: (r) => r.page === 'activity' },
+    { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
+  ];
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <header className="topbar sticky z-40 border-b border-line bg-surface">
+        <div className="gutter mx-auto flex h-14 max-w-[1200px] items-center gap-3">
+          <button className="btn btn-ghost btn-sm md:hidden" onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu}>
+            <Icon name={menu ? 'x' : 'menu'} />
+          </button>
+          <button className="flex items-center gap-2" onClick={() => nav({ page: 'home' })}>
+            <Mark small />
+            <span className="hidden whitespace-nowrap font-display text-base font-semibold sm:inline md:hidden 2xl:inline">{S.appName}</span>
+          </button>
+          <nav className="ml-2 hidden items-center gap-0.5 md:flex">
+            {items.filter((i) => i.show).map((i) => (
+              <button key={i.label} onClick={() => nav(i.route)} className={cls('rounded-md px-2.5 py-1.5 text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
+                {i.label}
+              </button>
+            ))}
+          </nav>
+          <div className="ml-auto flex min-w-0 items-center gap-1.5">
+            {manager && <HeaderSearch />}
+            {manager && (
+              <button className="btn btn-ghost btn-sm lg:hidden" onClick={() => nav({ page: 'search' })} aria-label={S.navSearch}>
+                <Icon name="search" />
+              </button>
+            )}
+            {me.role === 'Admin' && <Bell />}
+            <div className="hidden min-w-0 max-w-[11rem] text-right leading-tight sm:block">
+              <div className="truncate text-sm font-medium">{me.fullName}</div>
+              <div className="truncate text-xs text-muted">{ROLE_LABEL[me.role]} · {scope}</div>
+            </div>
+            <button className="btn btn-ghost btn-sm" onClick={() => setPw('ask')} title="Change password" aria-label="Change password">
+              <Icon name="key" />
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={logout} title={S.logout}>
+              <Icon name="logout" />
+              <span className="hidden lg:inline">{S.logout}</span>
+            </button>
+          </div>
+        </div>
+        {menu && (
+          <nav className="gutter border-t border-line py-2 md:hidden">
+            <div className="mb-2 text-xs text-muted sm:hidden">{me.fullName} · {ROLE_LABEL[me.role]} · {scope}</div>
+            <div className="flex flex-col">
+              {items.filter((i) => i.show).map((i) => (
+                <button key={i.label} onClick={() => { nav(i.route); setMenu(false); }} className={cls('rounded-md px-2 py-2 text-left text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : '')}>
+                  {i.label}
+                </button>
+              ))}
+            </div>
+          </nav>
+        )}
+      </header>
+
+      <main className="gutter mx-auto w-full max-w-[1200px] flex-1 py-5">
+        <Page route={route} />
+      </main>
+
+      <footer className="gutter mx-auto w-full max-w-[1200px] pb-6 pt-2 text-xs text-muted">
+        {model.storage === 'memory' ? (
+          <span className="text-danger">This browser is blocking storage, so changes last only until you close the tab.</span>
+        ) : (
+          <span>{model.storage === 'database' ? 'Changes are saved to the shared database and reach HO straight away.' : S.prototypeWarning}</span>
+        )}
+      </footer>
+
+      {pw && <ChangePassword forced={pw === 'force'} onClose={() => setPw(null)} />}
+
+      <div className="pointer-events-none fixed inset-x-0 top-14 z-[60] flex flex-col items-center gap-2 p-3 sm:bottom-0 sm:top-auto sm:items-end sm:pb-[calc(12px+env(safe-area-inset-bottom,0px))]" style={{ marginTop: 'env(safe-area-inset-top, 0px)' }} aria-live="polite">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={cls(
+              'pointer-events-auto flex w-full max-w-md items-start gap-2 rounded-lg border px-3 py-2 text-sm shadow-lg',
+              t.kind === 'error' ? 'border-danger/40 bg-danger-soft text-danger' : t.kind === 'ok' ? 'border-ok/30 bg-surface' : 'border-line bg-surface',
+            )}
+          >
+            <div className="min-w-0 flex-1">{t.text}</div>
+            <button className="text-muted hover:text-ink" onClick={() => dismissToast(t.id)} aria-label="Dismiss"><Icon name="x" /></button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Page({ route }: { route: Route }) {
+  const { model } = useApp();
+  const r = model.me.role;
+  const manager = r === 'Admin' || r === 'RM' || r === 'AM' || r === 'HRA';
+  if (route.page === 'office') return <OfficePage key={route.id} officeId={route.id} />;
+  if (route.page === 'search' && manager) return <SearchPage />;
+  if (route.page === 'summary' && manager) return <Summaries tab={route.tab} />;
+  if (route.page === 'activity' && manager) return <ActivityPage />;
+  if (route.page === 'leave') return <LeavePage />;
+  if (route.page === 'transfers') return <TransfersPage />;
+  if (route.page === 'admin' && model.me.role === 'Admin') return <AdminPage tab={route.tab} />;
+  return <Home />;
+}
+
+function HeaderSearch() {
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const res = useSearch(q);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, []);
+  return (
+    <div ref={box} className="relative hidden lg:block">
+      <div className="relative">
+        <Icon name="search" className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+        <input
+          id="header-search"
+          className="input w-48 pl-8 2xl:w-64"
+          placeholder={S.searchPlaceholder}
+          value={q}
+          onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
+          aria-label={S.searchPlaceholder}
+        />
+      </div>
+      {open && q.trim() && (
+        <div className="absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-[26rem] overflow-y-auto rounded-lg border border-line bg-surface p-2 shadow-xl">
+          <SearchResults res={res} onPick={() => { setOpen(false); setQ(''); }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Bell() {
+  const { model, nav } = useApp();
+  const act = useAction();
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Activity[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) store.listActivity({ unreadOnly: true, limit: 20 }).then(setItems);
+  }, [open, model]);
+  useEffect(() => {
+    const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, []);
+  return (
+    <div ref={box} className="relative">
+      <button className="btn btn-ghost btn-sm relative" onClick={() => setOpen((o) => !o)} aria-label={`${S.notifications}: ${model.unread} unread`}>
+        <Icon name="bell" />
+        {model.unread > 0 && (
+          <span className="num absolute -right-0.5 -top-0.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-[18px] text-white">
+            {model.unread > 99 ? '99+' : model.unread}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="fixed inset-x-2 top-14 z-50 rounded-lg border border-line bg-surface shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-[28rem]">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <div className="font-display font-semibold">{S.notifications}</div>
+            <button className="btn btn-sm" disabled={!model.unread} onClick={() => act(() => store.markRead('all'))}>{S.markAllRead}</button>
+          </div>
+          <div className="max-h-[60vh] divide-y divide-line overflow-y-auto px-3">
+            {items.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted">{S.noNotifications}</p>
+            ) : (
+              items.map((a) => <ActivityItem key={a.id} a={a} compact onOpen={() => setOpen(false)} onMarkRead={() => act(() => store.markRead([a.id]))} />)
+            )}
+          </div>
+          <div className="border-t border-line px-3 py-2">
+            <button className="link text-sm" onClick={() => { setOpen(false); nav({ page: 'activity' }); }}>{S.viewAllActivity}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChangePassword({ forced, onClose }: { forced: boolean; onClose: () => void }) {
+  const act = useAction();
+  const { logout } = useApp();
+  const [v, setV] = useState({ cur: '', next: '', again: '' });
+  const err = v.next && v.next.length < 6 ? 'At least 6 characters.' : v.again && v.again !== v.next ? 'The two new passwords are different.' : '';
+  const save = async () => {
+    if (err || !v.cur || !v.next) return;
+    if (await act(() => store.changePassword(v.cur, v.next), 'Password changed.')) onClose();
+  };
+  return (
+    <Modal
+      title={forced ? 'Choose your own password' : 'Change password'}
+      onClose={forced ? logout : onClose}
+      footer={<>
+        <button className="btn" onClick={forced ? logout : onClose}>{forced ? 'Sign out' : 'Cancel'}</button>
+        <button className="btn btn-primary" disabled={!!err || !v.cur || !v.next || v.again !== v.next} onClick={save}>Change password</button>
+      </>}
+    >
+      <div className="space-y-3">
+        {forced && <p className="text-sm">You are still using the first password HO gave you. Choose your own before you continue.</p>}
+        <Field label="Current password" htmlFor="pw-cur">
+          <input id="pw-cur" type="password" className="input" autoComplete="current-password" value={v.cur} onChange={(e) => setV({ ...v, cur: e.target.value })} />
+        </Field>
+        <Field label="New password" htmlFor="pw-new" error={v.next && v.next.length < 6 ? 'At least 6 characters.' : undefined}>
+          <input id="pw-new" type="password" className="input" autoComplete="new-password" value={v.next} onChange={(e) => setV({ ...v, next: e.target.value })} />
+        </Field>
+        <Field label="New password again" htmlFor="pw-again" error={v.again && v.again !== v.next ? 'The two new passwords are different.' : undefined}>
+          <input id="pw-again" type="password" className="input" autoComplete="new-password" value={v.again} onChange={(e) => setV({ ...v, again: e.target.value })} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}

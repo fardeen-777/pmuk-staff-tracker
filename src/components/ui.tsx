@@ -1,0 +1,153 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import type { Program } from '../data/types';
+import { cls } from '../lib/util';
+
+// ---------- icons (inline, stroke uses currentColor) ----------
+const paths: Record<string, ReactNode> = {
+  bell: <><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></>,
+  search: <><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></>,
+  menu: <><path d="M4 6h16M4 12h16M4 18h16" /></>,
+  x: <><path d="M18 6 6 18M6 6l12 12" /></>,
+  plus: <><path d="M12 5v14M5 12h14" /></>,
+  download: <><path d="M12 3v12m0 0 5-5m-5 5-5-5" /><path d="M5 21h14" /></>,
+  upload: <><path d="M12 21V9m0 0 5 5m-5-5-5 5" /><path d="M5 3h14" /></>,
+  check: <><path d="M20 6 9 17l-5-5" /></>,
+  edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" /></>,
+  trash: <><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" /></>,
+  undo: <><path d="M9 14 4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></>,
+  move: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
+  chevron: <><path d="m9 18 6-6-6-6" /></>,
+  logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
+  alert: <><path d="M12 9v4M12 17h.01" /><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /></>,
+  calendar: <><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></>,
+  key: <><circle cx="7.5" cy="15.5" r="4.5" /><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2" /></>,
+  user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+  eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
+};
+export function Icon({ name, className = 'h-4 w-4' }: { name: keyof typeof paths | string; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
+
+// ---------- program chip ----------
+const progCls: Record<string, string> = {
+  PME: 'bg-pme/10 text-pme ring-1 ring-inset ring-pme/30',
+  PMF: 'bg-pmf/10 text-pmf ring-1 ring-inset ring-pmf/30',
+  Common: 'bg-common/10 text-common ring-1 ring-inset ring-common/30',
+};
+export function ProgramChip({ p }: { p: Program | '' }) {
+  if (!p) return <span className="chip bg-danger-soft text-danger">Missing</span>;
+  return <span className={cls('chip', progCls[p])}>{p}</span>;
+}
+
+// ---------- modal ----------
+export function Modal({ title, onClose, children, footer, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', k);
+    const first = ref.current?.querySelector<HTMLElement>('input,select,textarea,button:not([data-close])');
+    first?.focus();
+    return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        className={cls('flex max-h-[92vh] w-full flex-col rounded-t-xl border border-line bg-surface shadow-xl sm:rounded-xl', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}
+        style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <h2 className="font-display text-lg font-semibold">{title}</h2>
+          <button data-close className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Field({ label, htmlFor, hint, error, children }: { label: string; htmlFor: string; hint?: ReactNode; error?: ReactNode; children: ReactNode }) {
+  return (
+    <div>
+      <label className="label" htmlFor={htmlFor}>{label}</label>
+      {children}
+      {error ? <p className="mt-1 text-xs text-danger">{error}</p> : hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}
+    </div>
+  );
+}
+
+export function Notice({ kind = 'warn', children }: { kind?: 'warn' | 'danger' | 'info'; children: ReactNode }) {
+  const c = kind === 'danger' ? 'bg-danger-soft text-danger' : kind === 'warn' ? 'bg-warn-soft text-warn' : 'bg-brand-soft text-brand';
+  return (
+    <div className={cls('flex gap-2 rounded-md px-3 py-2 text-sm', c)}>
+      <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+export function PageHead({ title, sub, actions, eyebrow }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; eyebrow?: ReactNode }) {
+  return (
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0">
+        {eyebrow && <div className="mb-1 text-xs font-medium uppercase tracking-wider text-muted">{eyebrow}</div>}
+        <h1 className="font-display text-2xl font-semibold leading-tight">{title}</h1>
+        {sub && <div className="mt-1 text-sm text-muted">{sub}</div>}
+      </div>
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+export function Stat({ label, value, tone, onClick, sub }: { label: string; value: ReactNode; tone?: 'pme' | 'pmf' | 'common' | 'danger' | 'ok'; onClick?: () => void; sub?: ReactNode }) {
+  const toneCls = tone === 'pme' ? 'text-pme' : tone === 'pmf' ? 'text-pmf' : tone === 'common' ? 'text-common' : tone === 'danger' ? 'text-danger' : tone === 'ok' ? 'text-ok' : 'text-ink';
+  const inner = (
+    <>
+      <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">{label}</div>
+      <div className={cls('num mt-1 font-display text-2xl font-semibold', toneCls)}>{value}</div>
+      {sub && <div className="mt-0.5 text-xs text-muted">{sub}</div>}
+    </>
+  );
+  return onClick ? (
+    <button onClick={onClick} className="panel flex min-w-0 flex-col items-start justify-start px-2.5 py-2 text-left hover:border-brand sm:px-3 sm:py-2.5">{inner}</button>
+  ) : (
+    <div className="panel min-w-0 px-2.5 py-2 sm:px-3 sm:py-2.5">{inner}</div>
+  );
+}
+
+export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: T) => void; items: { value: T; label: ReactNode }[] }) {
+  return (
+    <div className="mb-4 flex gap-1 overflow-x-auto border-b border-line" role="tablist">
+      {items.map((it) => (
+        <button
+          key={it.value}
+          role="tab"
+          aria-selected={value === it.value}
+          onClick={() => onChange(it.value)}
+          className={cls('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', value === it.value ? 'border-brand text-brand' : 'border-transparent text-muted hover:text-ink')}
+        >
+          {it.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Clickable number for drill-downs. */
+export function NumLink({ n, onClick, tone }: { n: number; onClick?: () => void; tone?: string }) {
+  if (!onClick || n === 0) return <span className={cls('num', n === 0 ? 'text-muted' : tone)}>{n.toLocaleString('en-US')}</span>;
+  return (
+    <button onClick={onClick} className={cls('num link font-medium', tone)}>
+      {n.toLocaleString('en-US')}
+    </button>
+  );
+}

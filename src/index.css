@@ -1,0 +1,61 @@
+/* PMUK Staff Tracker — ledger-office look: bottle-green brand on green-biased neutrals, IBM Plex type.
+   Layout: sticky top bar, content column max 1200px, tables scroll inside their own box. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 245 247 243; --surface: 255 255 255; --sunken: 237 241 235; --line: 219 225 216;
+  --ink: 23 32 27; --muted: 92 106 98;
+  --brand: 22 101 78; --brand-ink: 255 255 255; --brand-soft: 221 238 229;
+  --pme: 59 79 178; --pmf: 166 94 14; --common: 94 110 103;
+  --danger: 186 38 38; --danger-soft: 252 232 229; --warn: 150 98 0; --warn-soft: 252 242 211; --ok: 28 124 76;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
+    --ink: 229 236 231; --muted: 148 161 153;
+    --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
+    --pme: 142 158 242; --pmf: 228 160 82; --common: 150 166 158;
+    --danger: 240 112 102; --danger-soft: 60 27 25; --warn: 232 184 82; --warn-soft: 56 45 17; --ok: 98 200 140;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
+  --ink: 229 236 231; --muted: 148 161 153;
+  --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
+  --pme: 142 158 242; --pmf: 228 160 82; --common: 150 166 158;
+  --danger: 240 112 102; --danger-soft: 60 27 25; --warn: 232 184 82; --warn-soft: 56 45 17; --ok: 98 200 140;
+  color-scheme: dark;
+}
+
+html, body { background: rgb(var(--bg)); color: rgb(var(--ink)); }
+body { font-family: "IBM Plex Sans", system-ui, "Segoe UI", Roboto, sans-serif; font-size: 14px; overflow-x: hidden; }
+h1, h2, h3 { text-wrap: balance; }
+.num { font-variant-numeric: tabular-nums; }
+.gutter { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 50; background: rgb(var(--surface)); }
+.topbar { top: env(safe-area-inset-top, 0px); }
+:focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-sunken disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap; }
+  .btn-primary { @apply border-brand bg-brand text-brand-ink hover:bg-brand hover:opacity-90; }
+  .btn-danger { @apply border-danger bg-danger text-white hover:bg-danger hover:opacity-90; }
+  .btn-ghost { @apply border-transparent bg-transparent hover:bg-sunken; }
+  .btn-sm { @apply px-2 py-1 text-xs; }
+  .input { @apply w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink placeholder:text-muted focus:border-brand focus:outline-none; }
+  .label { @apply mb-1 block text-xs font-medium uppercase tracking-wide text-muted; }
+  .panel { @apply rounded-lg border border-line bg-surface; }
+  .tbl { @apply w-full border-collapse text-sm; }
+  .tbl th { @apply sticky top-0 z-[1] border-b border-line bg-sunken px-2.5 py-2 text-xs font-semibold uppercase tracking-wide text-muted whitespace-nowrap; }
+  .tbl td { @apply border-b border-line px-2.5 py-2 align-top; }
+  .tbl tbody tr:hover td { @apply bg-sunken/60; }
+  .tbl-wrap { @apply overflow-x-auto; }
+  :where(.tbl th) { text-align: left; }
+  .link { @apply text-brand underline-offset-2 hover:underline; }
+  .chip { @apply inline-flex items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide; }
+}

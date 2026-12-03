@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-single/
+standalone/
+*.log
+.env.local
+# never commit staff data or password lists
+*.xlsx
+*.xls
+*.csv

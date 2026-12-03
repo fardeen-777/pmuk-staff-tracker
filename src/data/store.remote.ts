@@ -1,0 +1,373 @@
+// ============================================================================
+// Storage adapter, Phase 2: the shared Supabase (Postgres) database.
+// Same functions and return shapes as store.local.ts. Every call goes to a database function
+// (supabase/schema.sql) that checks the session and the user's rights; the browser only holds a session token.
+// Live updates: the page asks the database every 15 seconds whether anything changed.
+// ============================================================================
+
+import type { Activity, Actor, Area, Designation, Leave, Office, Region, Role, Settings, Staff, Transfer } from './types';
+import { StoreError, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
+  type RemoveInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
+import type { ImportPlan } from './importer';
+import { guessAbbr } from './designations';
+import { SUPABASE_KEY, SUPABASE_URL } from '../config';
+
+const TOKEN_KEY = 'pmuk.token';
+const POLL_MS = 15000;
+
+let token: string | null = null;
+let cache: Loaded | null = null;
+let loading: Promise<Loaded> | null = null;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let lastSeq = 0;
+const listeners = new Set<(e: StoreEvent) => void>();
+
+interface Loaded {
+  me: Actor;
+  version: number;
+  lastSeq: number;
+  regions: Region[];
+  areas: Area[];
+  allOffices: Office[];
+  scopeOfficeIds: string[];
+  staff: Staff[];
+  transfers: Transfer[];
+  leaves: Leave[];
+  designations: Designation[];
+  settings: Settings;
+  unread: number;
+}
+
+// ---------------------------------------------------------------- token storage (session only)
+function readToken(): string | null {
+  try { return sessionStorage.getItem(TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY); } catch { return null; }
+}
+function writeToken(t: string | null, remember = false) {
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    if (t) (remember ? localStorage : sessionStorage).setItem(TOKEN_KEY, t);
+  } catch { /* storage blocked: the session lasts until the tab closes */ }
+}
+
+// ---------------------------------------------------------------- calling the database
+async function rpc<T>(fn: string, args: Record<string, unknown> = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_KEY,
+        // older "anon" keys are JWTs and go in Authorization too; newer "publishable" keys go in apikey only
+        ...(SUPABASE_KEY.startsWith('eyJ') ? { Authorization: `Bearer ${SUPABASE_KEY}` } : {}),
+      },
+      body: JSON.stringify(args),
+    });
+  } catch {
+    throw new StoreError('Cannot reach the database. Check the internet connection and try again.');
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    let msg = '';
+    try { msg = JSON.parse(text).message ?? ''; } catch { /* not JSON */ }
+    if (msg === 'Please sign in again.') signedOut();
+    if (!msg && (res.status === 404 || res.status === 503)) msg = 'The database is not answering. If it was idle for a week, resume the project in Supabase.';
+    throw new StoreError(msg || `The database returned an error (${res.status}).`);
+  }
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+const withToken = <T,>(fn: string, args: Record<string, unknown> = {}) => {
+  if (!token) throw new StoreError('Please sign in again.');
+  return rpc<T>(fn, { p_token: token, ...args });
+};
+
+function signedOut() {
+  const had = !!token;
+  token = null;
+  cache = null;
+  writeToken(null);
+  stopPolling();
+  if (had) listeners.forEach((l) => l({ source: 'remote', newActivity: [], loggedOut: true }));
+}
+
+// ---------------------------------------------------------------- live updates
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(poll, POLL_MS);
+}
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
+let polling = false;
+async function poll() {
+  if (!token || polling || (typeof document !== 'undefined' && document.hidden)) return;
+  polling = true;
+  try {
+    const p = await rpc<{ version: number; lastSeq: number; unread: number; activity: Activity[] }>('api_poll', { p_token: token, p_after: lastSeq });
+    const changed = !cache || p.version !== cache.version;
+    const fresh = p.lastSeq !== lastSeq;
+    lastSeq = p.lastSeq;
+    if (cache && !changed && cache.unread !== p.unread) cache.unread = p.unread;
+    if (changed) cache = null;
+    if (changed || fresh) listeners.forEach((l) => l({ source: 'remote', newActivity: p.activity }));
+  } catch {
+    /* offline for a moment: try again next round */
+  } finally {
+    polling = false;
+  }
+}
+
+async function changed() {
+  cache = null;
+  listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+
+// ---------------------------------------------------------------- lifecycle & auth
+export async function ready(): Promise<void> {
+  token = readToken();
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => !document.hidden && poll());
+}
+export const storageKind = (): 'database' => 'database';
+export function subscribe(fn: (e: StoreEvent) => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export async function login(username: string, password: string, remember: boolean): Promise<Actor> {
+  const r = await rpc<{ token: string; me: Actor; error?: string }>('api_login', { p_username: username, p_password: password, p_remember: remember });
+  if (r.error) throw new StoreError(r.error);
+  token = r.token;
+  writeToken(token, remember);
+  cache = null;
+  startPolling();
+  return r.me;
+}
+
+export function logout() {
+  const t = token;
+  token = null;
+  cache = null;
+  writeToken(null);
+  stopPolling();
+  if (t) rpc('api_logout', { p_token: t }).catch(() => undefined);
+}
+
+export async function restoreSession(): Promise<Actor | null> {
+  if (!token) return null;
+  try {
+    const me = await rpc<Actor | null>('api_me', { p_token: token });
+    if (!me) { writeToken(null); token = null; return null; }
+    startPolling();
+    return me;
+  } catch {
+    return null;
+  }
+}
+
+export async function changePassword(current: string, next: string): Promise<void> {
+  await withToken('api_change_password', { p_current: current, p_next: next });
+  await changed();
+}
+
+// ---------------------------------------------------------------- reads
+async function load(): Promise<Loaded> {
+  if (cache) return cache;
+  if (!loading) {
+    loading = withToken<Loaded>('api_load')
+      .then((d) => {
+        cache = d;
+        lastSeq = Math.max(lastSeq, d.lastSeq);
+        return d;
+      })
+      .finally(() => { loading = null; });
+  }
+  return loading;
+}
+
+let labelCache: { d: Loaded; dup: Set<string>; regions: Map<string, string> } | null = null;
+function labeller(d: Loaded) {
+  if (!labelCache || labelCache.d !== d) {
+    const seen = new Map<string, Set<string>>();
+    d.allOffices.forEach((o) => {
+      const k = o.name.toLowerCase();
+      if (!seen.has(k)) seen.set(k, new Set());
+      seen.get(k)!.add(o.regionId);
+    });
+    labelCache = {
+      d,
+      dup: new Set([...seen.entries()].filter(([, r]) => r.size > 1).map(([k]) => k)),
+      regions: new Map(d.regions.map((r) => [r.id, r.name.replace(/\s*Region$/i, '')])),
+    };
+  }
+  const c = labelCache;
+  return (o: Office | undefined | null) => (!o ? '' : c.dup.has(o.name.toLowerCase()) ? `${o.name} (${c.regions.get(o.regionId) ?? ''})` : o.name);
+}
+
+export async function loadModel(): Promise<Model> {
+  const d = await load();
+  const admin = d.me.role === 'Admin';
+  const ids = new Set(d.scopeOfficeIds);
+  const offices = d.allOffices.filter((o) => ids.has(o.id));
+  const regionIds = new Set(offices.map((o) => o.regionId));
+  const areaIds = new Set(offices.map((o) => o.areaId).filter(Boolean) as string[]);
+  const allOfficeById = new Map(d.allOffices.map((o) => [o.id, o]));
+  const lab = labeller(d);
+  return {
+    me: d.me,
+    regions: d.regions.filter((r) => admin || regionIds.has(r.id)),
+    areas: d.areas.filter((a) => admin || areaIds.has(a.id)),
+    offices,
+    staff: d.staff,
+    transfers: d.transfers,
+    leaves: d.leaves,
+    designations: d.designations,
+    settings: d.settings,
+    unread: d.unread,
+    storage: 'database',
+    label: (o) => lab(typeof o === 'string' ? allOfficeById.get(o) : o),
+    officeById: new Map(offices.map((o) => [o.id, o])),
+    allOfficeById,
+    regionById: new Map(d.regions.map((r) => [r.id, r])),
+    areaById: new Map(d.areas.map((a) => [a.id, a])),
+  };
+}
+
+export async function findActiveByStaffId(staffId: string, excludeRef?: string) {
+  if (!staffId.trim()) return [];
+  return withToken<{ office: string; name: string; designation: string }[]>('api_find_staff_id', { p_staff_id: staffId, p_exclude: excludeRef ?? null });
+}
+
+export async function search(q: string): Promise<SearchResult> {
+  const m = await loadModel();
+  const t = q.trim().toLowerCase();
+  if (!t) return { offices: [], staff: [] };
+  const offices = m.offices
+    .filter((o) => m.label(o).toLowerCase().includes(t))
+    .sort((a, z) => +!m.label(a).toLowerCase().startsWith(t) - +!m.label(z).toLowerCase().startsWith(t) || a.name.localeCompare(z.name))
+    .slice(0, 8);
+  const staff = m.staff.filter((x) => x.status === 'Active' && (x.staffId.includes(t) || x.name.toLowerCase().includes(t))).slice(0, 10);
+  return { offices, staff };
+}
+
+export async function listActivity(f: ActivityFilter = {}): Promise<Activity[]> {
+  return withToken<Activity[]>('api_activity', { p_filter: f });
+}
+export async function markRead(ids: string[] | 'all'): Promise<void> {
+  await withToken('api_mark_read', { p_ids: ids === 'all' ? null : ids });
+  if (cache) cache.unread = ids === 'all' ? 0 : Math.max(0, cache.unread - ids.length);
+  listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+
+// ---------------------------------------------------------------- changes (each one checked by the database)
+const act = async (fn: string, args: Record<string, unknown>) => {
+  const r = await withToken<unknown>(fn, args);
+  await changed();
+  return r;
+};
+
+export async function addStaff(officeId: string, input: StaffInput): Promise<Staff> {
+  return (await act('api_add_staff', { p_office_id: officeId, p_input: input })) as Staff;
+}
+export async function updateStaff(ref: string, input: StaffInput): Promise<void> {
+  await act('api_update_staff', { p_ref: ref, p_input: input });
+}
+export async function removeStaff(ref: string, r: RemoveInput): Promise<void> {
+  await act('api_remove_staff', { p_ref: ref, p_reason: r.reason, p_note: r.note, p_date: r.effectiveDate || null });
+}
+export async function restoreStaff(ref: string): Promise<void> {
+  await act('api_restore_staff', { p_ref: ref });
+}
+export async function markReviewed(officeId: string): Promise<void> {
+  await act('api_mark_reviewed', { p_office_id: officeId });
+}
+export async function transferStaff(i: TransferInput): Promise<void> {
+  await act('api_transfer', { p_input: i });
+}
+export async function saveLeave(i: LeaveInput): Promise<void> {
+  await act('api_save_leave', { p_input: i });
+}
+export async function closeLeave(id: string, how: { endOn: string } | 'cancel'): Promise<void> {
+  await act('api_close_leave', { p_id: id, p_end_on: how === 'cancel' ? null : how.endOn });
+}
+
+// ---------------------------------------------------------------- admin
+export async function listUsers(): Promise<UserRow[]> {
+  return withToken<UserRow[]>('api_list_users');
+}
+export async function saveManualUser(i: ManualUserInput): Promise<void> {
+  await act('api_save_manual_user', { p_input: i });
+}
+export async function updateLogin(userId: string, change: { isActive?: boolean; password?: string | null; roleOverride?: Role | null }): Promise<string | void> {
+  const r = await act('api_update_login', { p_user_id: userId, p_change: change });
+  return (r as string | null) ?? undefined;
+}
+export async function loginList(): Promise<LoginListRow[]> {
+  return withToken<LoginListRow[]>('api_login_list');
+}
+export async function addArea(regionId: string, name: string): Promise<void> {
+  await act('api_add_area', { p_region_id: regionId, p_name: name });
+}
+export async function addBranch(areaId: string, name: string): Promise<void> {
+  await act('api_add_branch', { p_area_id: areaId, p_name: name });
+}
+export async function renameOffice(officeId: string, name: string): Promise<void> {
+  await act('api_rename_office', { p_office_id: officeId, p_name: name });
+}
+export async function setOfficeActive(officeId: string, active: boolean): Promise<void> {
+  await act('api_set_office_active', { p_office_id: officeId, p_active: active });
+}
+export async function moveBranch(officeId: string, areaId: string): Promise<void> {
+  await act('api_move_branch', { p_office_id: officeId, p_area_id: areaId });
+}
+export async function saveDesignations(list: Designation[]): Promise<void> {
+  await act('api_save_designations', { p_list: list });
+}
+export async function renameDesignation(level: Designation['level'], from: string, to: string): Promise<void> {
+  await act('api_rename_designation', { p_level: level, p_from: from, p_to: to });
+}
+export async function saveSettings(next: Settings): Promise<void> {
+  await act('api_save_settings', { p_settings: next });
+}
+
+export async function commitImport(plan: ImportPlan, mode: 'replace' | 'merge', addUnknownDesignations: boolean): Promise<ImportResult> {
+  const d = await load();
+  let designations: Designation[] | null = null;
+  if (addUnknownDesignations && plan.unknownDesignations.length) {
+    designations = [...d.designations];
+    plan.unknownDesignations.forEach((u) => {
+      if (!designations!.some((x) => x.level === u.level && x.name === u.designation)) {
+        const order = Math.max(-1, ...designations!.filter((x) => x.level === u.level).map((x) => x.order)) + 1;
+        designations!.push({ name: u.designation, level: u.level, order, retired: false, abbr: guessAbbr(u.designation) });
+      }
+    });
+  }
+  await withToken('api_import_begin', { p_mode: mode, p_regions: plan.regions, p_areas: plan.areas, p_offices: plan.offices, p_designations: designations });
+  let added = 0, skipped = 0;
+  for (let i = 0; i < plan.staff.length; i += 1000) {
+    const r = await withToken<{ added: number; skipped: number }>('api_import_staff', { p_mode: mode, p_rows: plan.staff.slice(i, i + 1000) });
+    added += r.added;
+    skipped += r.skipped;
+  }
+  const fin = await withToken<{ logins: number }>('api_import_finish', {
+    p_note: `${mode === 'replace' ? 'Replaced all roster data' : 'Merged'} from ${plan.files.length > 2 ? `${plan.files.length} files (${plan.sourceKind})` : plan.files.join(', ')}: ` +
+      `${plan.offices.length} offices, ${added} staff added${skipped ? `, ${skipped} skipped (Staff ID already active)` : ''}`,
+  });
+  await changed();
+  return { offices: plan.offices.length, staffAdded: added, staffSkipped: skipped, loginsCreated: fin.logins };
+}
+
+export async function exportBackup(): Promise<string> {
+  return JSON.stringify(await withToken('api_backup'));
+}
+export async function restoreBackup(): Promise<void> {
+  throw new StoreError('The online version keeps its own backups in Supabase. Restore from there.');
+}
+export async function resetDemo(): Promise<void> {
+  throw new StoreError('There is no demo data in the online version.');
+}
+export async function demoLogins(): Promise<{ role: string; username: string; password: string; who: string }[]> {
+  return [];
+}

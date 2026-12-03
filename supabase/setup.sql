@@ -1,0 +1,1075 @@
+-- =====================================================================================================
+-- PMUK Staff Tracker — database (Phase 2)
+-- Run once in Supabase → SQL Editor → New query → paste everything → Run.
+-- Safe to run again: it drops and recreates the app's own objects (ALL TRACKER DATA IS DELETED).
+--
+-- Design
+--   * Tables live in schema "app", which the Supabase API does not expose. The browser can't read or write
+--     them directly.
+--   * The browser calls only the public "api_*" functions. Each one checks the caller's session and role
+--     (same rules as src/data/scope.ts) before reading or changing anything.
+--   * Passwords are stored as bcrypt hashes. A staff login with no hash uses the default password
+--     (designation code @ date of birth as ddmmyy), worked out from the roster at sign-in.
+--   * Plain Postgres + pgcrypto: IT can move it to their own Postgres server (with PostgREST) later.
+-- =====================================================================================================
+
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+
+-- remove an earlier install (functions first: they live in "public")
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'api\_%' loop
+    execute format('drop function %s', f.sig);
+  end loop;
+end $$;
+drop schema if exists app cascade;
+create schema app;
+revoke all on schema app from public;
+
+-- Give API calls more than Supabase's default 3 seconds (the roster import sends 1,000 rows per call).
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'alter role anon set statement_timeout = ''30s''';
+  end if;
+end $$;
+
+-- ----------------------------------------------------------------------------------------------- tables
+create table app.regions (id text primary key, name text not null);
+create table app.areas (id text primary key, name text not null, region_id text not null references app.regions(id));
+create table app.offices (
+  id text primary key,
+  name text not null,
+  type text not null check (type in ('Region Office', 'Area Office', 'Branch')),
+  region_id text not null references app.regions(id),
+  area_id text references app.areas(id),
+  last_updated_on timestamptz, last_updated_by text,
+  last_reviewed_on timestamptz, last_reviewed_by text,
+  is_active boolean not null default true
+);
+create table app.staff (
+  id uuid primary key default gen_random_uuid(),
+  staff_id text not null,
+  name text not null,
+  designation text not null default '',
+  program text not null default '' check (program in ('', 'PME', 'PMF', 'Common')),
+  remarks text not null default '',
+  office_id text not null references app.offices(id),
+  dob date, joined_on date,
+  status text not null default 'Active' check (status in ('Active', 'Removed')),
+  removed_reason text, removed_note text, removed_on date, removed_by text,
+  created_at timestamptz not null default now(), created_by text not null default '',
+  updated_at timestamptz not null default now(), updated_by text not null default ''
+);
+create index on app.staff (office_id);
+create index on app.staff (staff_id);
+
+create table app.users (
+  id text primary key,
+  username text not null,
+  password_hash text,                -- null = staff default password
+  full_name text not null,
+  staff_ref uuid references app.staff(id) on delete cascade,
+  role text check (role in ('Admin', 'RM', 'AM', 'BM', 'HRA', 'Staff')),
+  region_id text, area_id text, office_id text,
+  is_active boolean not null default true,
+  must_change boolean not null default false, -- set when Admin gives someone a temporary password
+  failed_count int not null default 0,
+  locked_until timestamptz
+);
+create unique index users_username on app.users (lower(username));
+create index on app.users (staff_ref);
+
+create table app.sessions (
+  token text primary key,
+  user_id text not null references app.users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+create table app.transfers (
+  id uuid primary key default gen_random_uuid(),
+  staff_ref uuid not null, staff_id text not null, name text not null, program text not null default '',
+  from_office_id text not null, from_office_name text not null, from_area_id text, from_region_id text not null, from_designation text not null,
+  to_office_id text not null, to_office_name text not null, to_area_id text, to_region_id text not null, to_designation text not null,
+  effective_date date not null, order_ref text not null default '', note text not null default '',
+  created_at timestamptz not null default now(), created_by text not null, created_by_role text not null
+);
+create table app.leaves (
+  id uuid primary key default gen_random_uuid(),
+  staff_ref uuid not null, staff_id text not null, name text not null, designation text not null, program text not null default '',
+  office_id text not null, office_name text not null, area_id text, region_id text not null,
+  date_from date not null, date_to date not null,
+  type text not null check (type in ('Paid', 'Unpaid')),
+  category text not null check (category in ('Maternity leave', 'Accident', 'Others')),
+  note text not null default '', cancelled boolean not null default false,
+  created_at timestamptz not null default now(), created_by text not null,
+  updated_at timestamptz not null default now(), updated_by text not null
+);
+create index on app.leaves (staff_ref);
+
+create table app.activity (
+  id uuid primary key default gen_random_uuid(),
+  seq bigserial unique,
+  ts timestamptz not null default now(),
+  user_id text, user_name text, role text, actor_office text, action text not null,
+  office_id text, office_name text, region_id text, area_id text,
+  to_office_id text, to_office_name text, to_region_id text, to_area_id text,
+  staff_ref uuid, staff_name text, staff_id text, summary text,
+  changes jsonb not null default '[]', note text, link_id text,
+  read_by_admin boolean not null default false
+);
+create index on app.activity (ts desc);
+
+create table app.meta (key text primary key, value jsonb not null);
+
+-- data version: bumps on every change, so open pages know to reload
+create function app._bump() returns trigger language plpgsql as $$
+begin
+  update app.meta set value = to_jsonb(coalesce(value::text::bigint, 0) + 1) where key = 'version';
+  return null;
+end $$;
+do $$
+declare t text;
+begin
+  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'meta'] loop
+    if t <> 'meta' then
+      execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
+    end if;
+  end loop;
+end $$;
+
+-- ----------------------------------------------------------------------------------------------- helpers
+create type app.actor as (
+  user_id text, username text, full_name text, role text,
+  region_id text, area_id text, office_id text, staff_ref uuid, pw_default boolean
+);
+
+create function app.fail(msg text) returns void language plpgsql as $$
+begin raise exception using message = msg, errcode = 'P0001'; end $$;
+
+create function app.iso(t timestamptz) returns text language sql immutable as $$
+  select case when t is null then null else to_char(t at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end $$;
+create function app.ymd(d date) returns text language sql immutable as $$
+  select case when d is null then null else to_char(d, 'YYYY-MM-DD') end $$;
+create function app.norm(t text) returns text language sql immutable as $$
+  select btrim(regexp_replace(coalesce(t, ''), '\s+', ' ', 'g')) $$;
+create function app.slug(t text) returns text language sql immutable as $$
+  select btrim(regexp_replace(replace(lower(t), '&', ' and '), '[^a-z0-9]+', '-', 'g'), '-') $$;
+create function app.fmt_date(d date) returns text language sql immutable as $$
+  select case when d is null then '' else to_char(d, 'FMDD FMMonth YYYY') end $$;
+
+/** Role a staff login gets from the designation and office type (same as roleForStaff in scope.ts). */
+create function app.role_for(designation text, office_type text) returns text language sql immutable as $$
+  select case
+    when office_type = 'Region Office' and lower(designation) like '%regional manager%' then 'RM'
+    when office_type = 'Region Office' and lower(designation) like '%(hr&admin)%' then 'HRA'
+    when office_type = 'Area Office' and lower(designation) like '%area manager%' then 'AM'
+    when office_type = 'Branch' and lower(designation) = 'branch manager' then 'BM'
+    else 'Staff' end $$;
+
+create function app.role_short(r text) returns text language sql immutable as $$
+  select case r when 'HRA' then 'HR&Admin' else r end $$;
+create function app.role_label(r text) returns text language sql immutable as $$
+  select case r when 'Admin' then 'Admin (HO HRM)' when 'RM' then 'Regional Manager' when 'AM' then 'Area Manager'
+    when 'BM' then 'Branch Manager' when 'HRA' then 'HR&Admin' when 'Staff' then 'No login' else coalesce(r, 'From designation') end $$;
+
+/** Who a login acts as, or null when it can't sign in. */
+create function app.actor_for(u app.users) returns app.actor language plpgsql stable as $$
+declare s app.staff; o app.offices; r text;
+begin
+  if u.id is null or not u.is_active then return null; end if;
+  if u.staff_ref is null then
+    if u.role is null then return null; end if;
+    return row(u.id, u.username, u.full_name, u.role, u.region_id, u.area_id, u.office_id, null, u.must_change)::app.actor;
+  end if;
+  select * into s from app.staff where id = u.staff_ref;
+  if s.id is null or s.status <> 'Active' then return null; end if;
+  select * into o from app.offices where id = s.office_id;
+  r := coalesce(u.role, app.role_for(s.designation, o.type));
+  if r = 'Staff' then return null; end if;
+  return row(u.id, u.username, s.name, r,
+    case when r = 'Admin' then null else o.region_id end,
+    case when r in ('Admin', 'RM', 'HRA') then null else o.area_id end,
+    case when r = 'BM' then o.id else null end,
+    s.id, u.password_hash is null or u.must_change)::app.actor;
+end $$;
+
+/** The signed-in person for a session token; stops with "Please sign in again." otherwise. */
+create function app.actor(p_token text) returns app.actor language plpgsql stable as $$
+declare u app.users; a app.actor;
+begin
+  select u2.* into u from app.sessions se join app.users u2 on u2.id = se.user_id where se.token = p_token and se.expires_at > now();
+  a := app.actor_for(u);
+  if a.user_id is null then perform app.fail('Please sign in again.'); end if;
+  return a;
+end $$;
+
+create function app.require_admin(p_token text) returns app.actor language plpgsql stable as $$
+declare a app.actor := app.actor(p_token);
+begin
+  if a.role <> 'Admin' then perform app.fail('Admin only.'); end if;
+  return a;
+end $$;
+
+create function app.can_view(a app.actor, o app.offices) returns boolean language sql immutable as $$
+  select case a.role
+    when 'Admin' then true
+    when 'HRA' then a.region_id is null or o.region_id = a.region_id
+    when 'RM' then o.region_id = a.region_id
+    when 'AM' then o.area_id is not null and o.area_id = a.area_id
+    when 'BM' then o.id = a.office_id
+    else false end $$;
+create function app.can_edit(a app.actor, o app.offices) returns boolean language sql immutable as $$
+  select o.is_active and a.role in ('Admin', 'RM', 'AM', 'BM') and app.can_view(a, o) $$;
+create function app.can_transfer(a app.actor, f app.offices, t app.offices) returns boolean language sql immutable as $$
+  select a.role in ('Admin', 'HRA') and f.is_active and app.can_view(a, f) and t.is_active and app.can_view(a, t) $$;
+
+create function app.actor_label(a app.actor) returns text language sql immutable as $$
+  select a.full_name || ' (' || app.role_short(a.role) || ')' $$;
+
+/** Office name, with the Region in brackets when the same name exists in another Region. */
+create function app.label(o app.offices) returns text language sql stable as $$
+  select case when exists (select 1 from app.offices x where lower(x.name) = lower(o.name) and x.region_id <> o.region_id)
+    then o.name || ' (' || regexp_replace((select name from app.regions where id = o.region_id), '\s*Region$', '', 'i') || ')'
+    else o.name end $$;
+
+create function app.actor_office(a app.actor) returns text language sql stable as $$
+  select case
+    when a.role = 'Admin' then 'Head Office'
+    when a.office_id is not null then (select app.label(o) from app.offices o where o.id = a.office_id)
+    when a.area_id is not null then (select name from app.areas where id = a.area_id)
+    when a.region_id is not null then (select name from app.regions where id = a.region_id)
+    else 'Head Office' end $$;
+
+create function app.designations() returns jsonb language sql stable as $$
+  select coalesce((select value from app.meta where key = 'designations'), '[]'::jsonb) $$;
+create function app.settings() returns jsonb language sql stable as $$
+  select '{"staleDays":30,"forcePasswordChange":false}'::jsonb || coalesce((select value from app.meta where key = 'settings'), '{}'::jsonb) $$;
+
+create function app.level_of(t text) returns text language sql immutable as $$
+  select case t when 'Region Office' then 'Region' when 'Area Office' then 'Area' else 'Branch' end $$;
+create function app.allowed_designation(o app.offices, d text) returns boolean language sql stable as $$
+  select exists (select 1 from jsonb_array_elements(app.designations()) x
+    where x->>'level' = app.level_of(o.type) and x->>'name' = d and not coalesce((x->>'retired')::boolean, false)) $$;
+
+create function app.abbr_for(d text) returns text language sql stable as $$
+  select coalesce((select x->>'abbr' from jsonb_array_elements(app.designations()) x where x->>'name' = d and coalesce(x->>'abbr', '') <> '' limit 1), 'staff') $$;
+
+/** <designation code>@<ddmmyy of date of birth>; joining date, then Staff ID, when there is no date of birth. */
+create function app.default_pw(s app.staff) returns text language sql stable as $$
+  select app.abbr_for(s.designation) || '@' || coalesce(
+    to_char(s.dob, 'DDMMYY'), to_char(s.joined_on, 'DDMMYY'),
+    lpad(right(regexp_replace(s.staff_id, '\D', '', 'g'), 6), 6, '0')) $$;
+create function app.pw_source(s app.staff) returns text language sql immutable as $$
+  select case when s.dob is not null then 'Date of birth' when s.joined_on is not null then 'Joining date (no date of birth)' else 'Staff ID (no dates)' end $$;
+
+create function app.check_pw(u app.users, pw text) returns boolean language plpgsql stable as $$
+declare s app.staff;
+begin
+  if u.password_hash is not null then
+    return u.password_hash = extensions.crypt(pw, u.password_hash);
+  end if;
+  if u.staff_ref is null then return false; end if;
+  select * into s from app.staff where id = u.staff_ref;
+  return s.id is not null and app.default_pw(s) = pw;
+end $$;
+
+create function app.hash(pw text) returns text language sql volatile as $$
+  select extensions.crypt(pw, extensions.gen_salt('bf', 8)) $$;
+
+create function app.unique_username(base text) returns text language plpgsql stable as $$
+declare n int := 2; u text := base;
+begin
+  while exists (select 1 from app.users where lower(username) = lower(u)) loop
+    u := base || '-' || n; n := n + 1;
+  end loop;
+  return u;
+end $$;
+
+-- JSON shapes (camelCase, as in src/data/types.ts)
+create function app.j_office(o app.offices) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', o.id, 'name', o.name, 'type', o.type, 'regionId', o.region_id, 'areaId', o.area_id,
+    'lastUpdatedOn', app.iso(o.last_updated_on), 'lastUpdatedBy', o.last_updated_by,
+    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active) $$;
+create function app.j_staff(s app.staff) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', s.id, 'staffId', s.staff_id, 'name', s.name, 'designation', s.designation, 'program', s.program,
+    'remarks', s.remarks, 'officeId', s.office_id, 'dob', app.ymd(s.dob), 'joinedOn', app.ymd(s.joined_on), 'status', s.status,
+    'removedReason', s.removed_reason, 'removedNote', s.removed_note, 'removedOn', app.ymd(s.removed_on), 'removedBy', s.removed_by,
+    'createdAt', app.iso(s.created_at), 'createdBy', s.created_by, 'updatedAt', app.iso(s.updated_at), 'updatedBy', s.updated_by) $$;
+create function app.j_transfer(t app.transfers) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', t.id, 'staffRef', t.staff_ref, 'staffId', t.staff_id, 'name', t.name, 'program', t.program,
+    'fromOfficeId', t.from_office_id, 'fromOfficeName', t.from_office_name, 'fromAreaId', t.from_area_id, 'fromRegionId', t.from_region_id, 'fromDesignation', t.from_designation,
+    'toOfficeId', t.to_office_id, 'toOfficeName', t.to_office_name, 'toAreaId', t.to_area_id, 'toRegionId', t.to_region_id, 'toDesignation', t.to_designation,
+    'effectiveDate', app.ymd(t.effective_date), 'orderRef', t.order_ref, 'note', t.note,
+    'createdAt', app.iso(t.created_at), 'createdBy', t.created_by, 'createdByRole', t.created_by_role) $$;
+create function app.j_leave(l app.leaves) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', l.id, 'staffRef', l.staff_ref, 'staffId', l.staff_id, 'name', l.name, 'designation', l.designation, 'program', l.program,
+    'officeId', l.office_id, 'officeName', l.office_name, 'areaId', l.area_id, 'regionId', l.region_id,
+    'from', app.ymd(l.date_from), 'to', app.ymd(l.date_to), 'type', l.type, 'category', l.category, 'note', l.note, 'cancelled', l.cancelled,
+    'createdAt', app.iso(l.created_at), 'createdBy', l.created_by, 'updatedAt', app.iso(l.updated_at), 'updatedBy', l.updated_by) $$;
+create function app.j_activity(x app.activity) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', x.id, 'seq', x.seq, 'timestamp', app.iso(x.ts), 'userId', x.user_id, 'userName', x.user_name, 'role', x.role,
+    'actorOffice', x.actor_office, 'action', x.action, 'officeId', x.office_id, 'officeName', x.office_name, 'regionId', x.region_id, 'areaId', x.area_id,
+    'toOfficeId', x.to_office_id, 'toOfficeName', x.to_office_name, 'toRegionId', x.to_region_id, 'toAreaId', x.to_area_id,
+    'staffRef', x.staff_ref, 'staffName', x.staff_name, 'staffId', x.staff_id, 'summary', x.summary, 'changes', x.changes,
+    'note', x.note, 'linkId', x.link_id, 'readByAdmin', x.read_by_admin) $$;
+create function app.j_actor(a app.actor) returns jsonb language sql immutable as $$
+  select jsonb_build_object('userId', a.user_id, 'username', a.username, 'fullName', a.full_name, 'role', a.role,
+    'regionId', a.region_id, 'areaId', a.area_id, 'officeId', a.office_id, 'staffRef', a.staff_ref, 'passwordIsDefault', a.pw_default) $$;
+
+create function app.log(a app.actor, p_action text, o app.offices, p_staff app.staff, p_changes jsonb default '[]',
+                        p_note text default null, p_link text default null, p_to app.offices default null, p_read boolean default null)
+returns bigint language plpgsql as $$
+declare v_seq bigint;
+begin
+  insert into app.activity (user_id, user_name, role, actor_office, action, office_id, office_name, region_id, area_id,
+    to_office_id, to_office_name, to_region_id, to_area_id, staff_ref, staff_name, staff_id, summary, changes, note, link_id, read_by_admin)
+  values (a.user_id, a.full_name, a.role, app.actor_office(a), p_action,
+    o.id, case when o.id is null then null else app.label(o) end, o.region_id, o.area_id,
+    p_to.id, case when p_to.id is null then null else app.label(p_to) end, p_to.region_id, p_to.area_id,
+    p_staff.id, p_staff.name, p_staff.staff_id,
+    case when p_staff.id is null then null else nullif(concat_ws(', ', nullif(p_staff.designation, ''), nullif(p_staff.program, '')), '') end,
+    coalesce(p_changes, '[]'), p_note, p_link, coalesce(p_read, a.role = 'Admin'))
+  returning seq into v_seq;
+  return v_seq;
+end $$;
+
+create function app.stamp(p_office text, a app.actor) returns void language sql as $$
+  update app.offices set last_updated_on = now(), last_updated_by = app.actor_label(a) where id = p_office $$;
+
+create function app.editable_office(p_office text, a app.actor) returns app.offices language plpgsql as $$
+declare o app.offices;
+begin
+  select * into o from app.offices where id = p_office;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if not app.can_edit(a, o) then
+    perform app.fail(case when not o.is_active then 'This office is deactivated.'
+      when a.role = 'HRA' then 'HR&Admin can make transfers only.' else 'You cannot edit this office.' end);
+  end if;
+  return o;
+end $$;
+
+-- ================================================================================================= API
+-- Every api_* function is "security definer": it runs with the owner's rights, so it can use the app
+-- tables, and it does its own permission checks.
+
+create function public.api_login(p_username text, p_password text, p_remember boolean default false)
+returns jsonb language plpgsql security definer set search_path = app, public, extensions as $$
+declare u app.users; a app.actor; s app.staff; tok text; ok boolean;
+begin
+  select * into u from app.users where lower(username) = lower(btrim(p_username));
+  if u.id is null then perform app.fail('This Staff ID has no login. Check the number (with the leading zero), or ask HO HRM.'); end if;
+  if u.locked_until is not null and u.locked_until > now() then
+    return jsonb_build_object('error', 'Too many wrong passwords. Try again in 10 minutes, or ask HO HRM to reset your password.');
+  end if;
+  ok := app.check_pw(u, p_password) or app.check_pw(u, btrim(p_password));
+  if not ok then
+    -- returned, not raised, so the failed-attempt count is saved (5 wrong = locked for 10 minutes)
+    update app.users set failed_count = failed_count + 1,
+      locked_until = case when failed_count + 1 >= 5 then now() + interval '10 minutes' else null end
+    where id = u.id;
+    return jsonb_build_object('error', case when u.password_hash is null
+      then 'Wrong password. The first password is the designation code @ date of birth as ddmmyy, e.g. bm@011294.'
+      else 'Wrong password. This login has its own password now. Forgot it? Ask HO HRM to reset it.' end);
+  end if;
+  if not u.is_active then perform app.fail('This login is deactivated. Contact HO HRM.'); end if;
+  a := app.actor_for(u);
+  if a.user_id is null then
+    select * into s from app.staff where id = u.staff_ref;
+    perform app.fail(case when s.id is not null and s.status = 'Active'
+      then 'Only Branch Managers, Area Managers, Regional Managers and HR&Admin can sign in. Contact HO HRM if you need access.'
+      else 'This login is not active because the staff member is no longer on the roster. Contact HO HRM.' end);
+  end if;
+  update app.users set failed_count = 0, locked_until = null where id = u.id;
+  delete from app.sessions where expires_at < now();
+  tok := encode(extensions.gen_random_bytes(24), 'hex');
+  insert into app.sessions (token, user_id, expires_at)
+    values (tok, u.id, now() + case when p_remember then interval '30 days' else interval '12 hours' end);
+  perform app.log(a, 'LOGIN', null, null, '[]', null, null, null, true);
+  return jsonb_build_object('token', tok, 'me', app.j_actor(a));
+end $$;
+
+create function public.api_logout(p_token text) returns void
+language sql security definer set search_path = app, public as $$
+  delete from app.sessions where token = p_token $$;
+
+create function public.api_me(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare u app.users; a app.actor;
+begin
+  select u2.* into u from app.sessions se join app.users u2 on u2.id = se.user_id where se.token = p_token and se.expires_at > now();
+  a := app.actor_for(u);
+  if a.user_id is null then return null; end if;
+  return app.j_actor(a);
+end $$;
+
+create function public.api_change_password(p_token text, p_current text, p_next text) returns void
+language plpgsql security definer set search_path = app, public, extensions as $$
+declare a app.actor := app.actor(p_token); u app.users;
+begin
+  select * into u from app.users where id = a.user_id;
+  if not app.check_pw(u, p_current) then perform app.fail('Your current password is wrong.'); end if;
+  p_next := btrim(p_next);
+  if length(p_next) < 6 then perform app.fail('The new password needs at least 6 characters.'); end if;
+  if p_next = p_current then perform app.fail('Choose a password different from the current one.'); end if;
+  update app.users set password_hash = app.hash(p_next), must_change = false where id = u.id;
+end $$;
+
+/** Everything the signed-in person may see, in one call. */
+create function public.api_load(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); adm boolean;
+begin
+  adm := a.role = 'Admin';
+  create temp table if not exists _scope_offices (id text primary key) on commit drop;
+  create temp table if not exists _scope_staff (id uuid primary key) on commit drop;
+  truncate _scope_offices, _scope_staff;
+  insert into _scope_offices select o.id from app.offices o where app.can_view(a, o) and (o.is_active or adm);
+  insert into _scope_staff select s.id from app.staff s join _scope_offices so on so.id = s.office_id;
+  return jsonb_build_object(
+    'me', app.j_actor(a),
+    'version', (select value from app.meta where key = 'version'),
+    'lastSeq', coalesce((select max(seq) from app.activity where action <> 'LOGIN'), 0),
+    'regions', coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name) order by r.name) from app.regions r), '[]'),
+    'areas', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name, 'regionId', x.region_id) order by x.name) from app.areas x), '[]'),
+    'allOffices', coalesce((select jsonb_agg(app.j_office(o)) from app.offices o), '[]'),
+    'scopeOfficeIds', coalesce((select jsonb_agg(id) from _scope_offices), '[]'),
+    'staff', coalesce((select jsonb_agg(app.j_staff(s)) from app.staff s join _scope_staff ss on ss.id = s.id), '[]'),
+    'transfers', coalesce((select jsonb_agg(app.j_transfer(t) order by t.effective_date desc, t.created_at desc) from app.transfers t
+      where t.staff_ref in (select id from _scope_staff) or (adm or t.from_office_id in (select id from _scope_offices)) or t.to_office_id in (select id from _scope_offices)), '[]'),
+    'leaves', coalesce((select jsonb_agg(app.j_leave(l) order by l.date_from desc) from app.leaves l
+      where l.staff_ref in (select id from _scope_staff) or adm or l.office_id in (select id from _scope_offices)), '[]'),
+    'designations', app.designations(),
+    'settings', app.settings(),
+    'unread', case when adm then (select count(*) from app.activity where not read_by_admin) else 0 end
+  );
+end $$;
+
+create function app.can_see_activity(a app.actor, x app.activity) returns boolean language plpgsql stable as $$
+declare o app.offices;
+begin
+  if a.role = 'Admin' then return true; end if;
+  if x.office_id is not null then
+    select * into o from app.offices where id = x.office_id;
+    if o.id is not null and app.can_view(a, o) then return true; end if;
+    if o.id is null and a.role in ('RM', 'HRA') and (a.region_id is null or x.region_id = a.region_id) then return true; end if;
+    if o.id is null and a.role = 'AM' and x.area_id = a.area_id then return true; end if;
+  end if;
+  if x.to_office_id is not null then
+    select * into o from app.offices where id = x.to_office_id;
+    if o.id is not null and app.can_view(a, o) then return true; end if;
+  end if;
+  return false;
+end $$;
+
+/** New activity since a sequence number, plus the data version, for the live updates (called every ~15 s). */
+create function public.api_poll(p_token text, p_after bigint) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token);
+begin
+  return jsonb_build_object(
+    'version', (select value from app.meta where key = 'version'),
+    'lastSeq', coalesce((select max(seq) from app.activity where action <> 'LOGIN'), 0),
+    'unread', case when a.role = 'Admin' then (select count(*) from app.activity where not read_by_admin) else 0 end,
+    'activity', coalesce((select jsonb_agg(app.j_activity(x) order by x.seq desc) from (
+      select * from app.activity x where x.seq > p_after and x.action <> 'LOGIN' order by x.seq desc limit 50) x
+      where app.can_see_activity(a, x)), '[]'));
+end $$;
+
+create function public.api_activity(p_token text, p_filter jsonb default '{}') returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); f jsonb := coalesce(p_filter, '{}');
+begin
+  return coalesce((select jsonb_agg(app.j_activity(x) order by x.ts desc) from (
+    select * from app.activity x
+    where (x.action <> 'LOGIN' or coalesce((f->>'includeLogins')::boolean, false) or f->>'action' = 'LOGIN')
+      and (coalesce(f->>'action', '') = '' or x.action = f->>'action')
+      and (not coalesce((f->>'unreadOnly')::boolean, false) or not x.read_by_admin)
+      and (coalesce(f->>'regionId', '') = '' or x.region_id = f->>'regionId' or x.to_region_id = f->>'regionId')
+      and (coalesce(f->>'areaId', '') = '' or x.area_id = f->>'areaId' or x.to_area_id = f->>'areaId')
+      and (coalesce(f->>'officeId', '') = '' or x.office_id = f->>'officeId' or x.to_office_id = f->>'officeId')
+      and (coalesce(f->>'userId', '') = '' or x.user_id = f->>'userId')
+      and (coalesce(f->>'from', '') = '' or (x.ts at time zone 'Asia/Dhaka')::date >= (f->>'from')::date)
+      and (coalesce(f->>'to', '') = '' or (x.ts at time zone 'Asia/Dhaka')::date <= (f->>'to')::date)
+      and app.can_see_activity(a, x)
+    order by x.ts desc
+    limit coalesce((f->>'limit')::int, 3000)) x), '[]');
+end $$;
+
+create function public.api_mark_read(p_token text, p_ids uuid[] default null) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  update app.activity set read_by_admin = true where not read_by_admin and (p_ids is null or id = any(p_ids));
+end $$;
+
+create function public.api_find_staff_id(p_token text, p_staff_id text, p_exclude uuid default null) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token);
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object('office', app.label(o), 'name', s.name, 'designation', s.designation))
+    from app.staff s join app.offices o on o.id = s.office_id
+    where s.status = 'Active' and s.staff_id = btrim(p_staff_id) and (p_exclude is null or s.id <> p_exclude)), '[]');
+end $$;
+
+-- ---------------------------------------------------------------------------------------- staff changes
+create function app.validate_staff(o app.offices, i jsonb, existing app.staff) returns jsonb language plpgsql stable as $$
+declare v jsonb; d date;
+begin
+  v := jsonb_build_object('staffId', btrim(coalesce(i->>'staffId', '')), 'name', app.norm(i->>'name'),
+    'designation', coalesce(i->>'designation', ''), 'program', coalesce(i->>'program', ''),
+    'remarks', btrim(coalesce(i->>'remarks', '')), 'dob', coalesce(i->>'dob', ''));
+  if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
+  if v->>'name' = '' then perform app.fail('Name is required.'); end if;
+  if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
+  if v->>'program' not in ('PME', 'PMF', 'Common') then perform app.fail('PME / PMF is required.'); end if;
+  if existing.id is null and v->>'dob' = '' then perform app.fail('Date of birth is required. It sets the default password.'); end if;
+  if v->>'dob' <> '' then
+    d := (v->>'dob')::date;
+    if d < date '1940-01-01' or d > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('Check the date of birth.'); end if;
+  end if;
+  if not (existing.id is not null and existing.designation = v->>'designation') and not app.allowed_designation(o, v->>'designation') then
+    perform app.fail('"' || (v->>'designation') || '" is not on the ' || o.type || ' designation list.');
+  end if;
+  return v;
+end $$;
+
+create function public.api_add_staff(p_token text, p_office_id text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); o app.offices; v jsonb; s app.staff; r text;
+begin
+  o := app.editable_office(p_office_id, a);
+  v := app.validate_staff(o, p_input, null);
+  insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, created_by, updated_by)
+  values (v->>'staffId', v->>'name', v->>'designation', v->>'program', v->>'remarks', o.id, nullif(v->>'dob', '')::date, app.actor_label(a), app.actor_label(a))
+  returning * into s;
+  insert into app.users (id, username, full_name, staff_ref) values ('u-' || s.id, app.unique_username(s.staff_id), s.name, s.id);
+  perform app.stamp(o.id, a);
+  r := app.role_for(s.designation, o.type);
+  perform app.log(a, 'ADD', o, s, '[]', case when r <> 'Staff' then 'Can sign in as ' || app.role_label(r) || ' with Staff ID ' || s.staff_id end);
+  return app.j_staff(s);
+end $$;
+
+create function public.api_update_staff(p_token text, p_ref uuid, p_input jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; nxt app.staff; o app.offices; v jsonb; ch jsonb := '[]';
+begin
+  select * into cur from app.staff where id = p_ref for update;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  if cur.status <> 'Active' then perform app.fail('Restore this person before editing.'); end if;
+  o := app.editable_office(cur.office_id, a);
+  v := app.validate_staff(o, p_input, cur);
+  if cur.staff_id <> v->>'staffId' then ch := ch || jsonb_build_object('field', 'Staff ID', 'from', cur.staff_id, 'to', v->>'staffId'); end if;
+  if cur.name <> v->>'name' then ch := ch || jsonb_build_object('field', 'Name', 'from', cur.name, 'to', v->>'name'); end if;
+  if cur.designation <> v->>'designation' then ch := ch || jsonb_build_object('field', 'Designation', 'from', cur.designation, 'to', v->>'designation'); end if;
+  if cur.program <> v->>'program' then ch := ch || jsonb_build_object('field', 'PME / PMF', 'from', cur.program, 'to', v->>'program'); end if;
+  if cur.remarks <> v->>'remarks' then ch := ch || jsonb_build_object('field', 'Remarks', 'from', cur.remarks, 'to', v->>'remarks'); end if;
+  if coalesce(app.ymd(cur.dob), '') <> v->>'dob' then
+    ch := ch || jsonb_build_object('field', 'Date of birth', 'from', app.fmt_date(cur.dob), 'to', app.fmt_date(nullif(v->>'dob', '')::date));
+  end if;
+  if jsonb_array_length(ch) = 0 then return; end if;
+  update app.staff set staff_id = v->>'staffId', name = v->>'name', designation = v->>'designation', program = v->>'program',
+    remarks = v->>'remarks', dob = nullif(v->>'dob', '')::date, updated_at = now(), updated_by = app.actor_label(a)
+  where id = cur.id returning * into nxt;
+  if cur.staff_id <> nxt.staff_id then
+    update app.users set username = app.unique_username(nxt.staff_id) where staff_ref = cur.id;
+  end if;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'EDIT', o, nxt, ch);
+end $$;
+
+create function public.api_remove_staff(p_token text, p_ref uuid, p_reason text, p_note text, p_date date) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; n text := btrim(coalesce(p_note, ''));
+begin
+  if coalesce(p_reason, '') not in ('Resigned', 'Terminated', 'Retired', 'Deceased', 'Other') then perform app.fail('Choose a reason.'); end if;
+  if p_reason = 'Other' and n = '' then perform app.fail('Write a note for "Other".'); end if;
+  if p_date is null then perform app.fail('Choose the effective date.'); end if;
+  select * into cur from app.staff where id = p_ref for update;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  if cur.status <> 'Active' then perform app.fail('This person is already removed.'); end if;
+  if cur.id = a.staff_ref then perform app.fail('You cannot remove yourself.'); end if;
+  o := app.editable_office(cur.office_id, a);
+  update app.staff set status = 'Removed', removed_reason = p_reason, removed_note = nullif(n, ''), removed_on = p_date,
+    removed_by = app.actor_label(a), updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'REMOVE', o, cur, '[]', p_reason || case when n <> '' then ' — ' || n else '' end || ', effective ' || app.fmt_date(p_date) || '. Login stopped.');
+end $$;
+
+create function public.api_restore_staff(p_token text, p_ref uuid) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; was text;
+begin
+  if a.role not in ('Admin', 'RM') then perform app.fail('Only the Admin or the Regional Manager can restore staff.'); end if;
+  select * into cur from app.staff where id = p_ref for update;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  if cur.status <> 'Removed' then perform app.fail('This person is already active.'); end if;
+  o := app.editable_office(cur.office_id, a);
+  was := cur.removed_reason;
+  update app.staff set status = 'Active', removed_reason = null, removed_note = null, removed_on = null, removed_by = null,
+    updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'RESTORE', o, cur, '[]', 'Was removed: ' || coalesce(was, '') || '. Login works again.');
+end $$;
+
+create function public.api_mark_reviewed(p_token text, p_office_id text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); o app.offices;
+begin
+  o := app.editable_office(p_office_id, a);
+  update app.offices set last_reviewed_on = now(), last_reviewed_by = app.actor_label(a) where id = o.id returning * into o;
+  perform app.log(a, 'REVIEWED', o, null, '[]', 'Roster reviewed — no changes');
+end $$;
+
+-- ---------------------------------------------------------------------------------------- transfers
+create function public.api_transfer(p_token text, p_input jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.offices; tr app.transfers;
+  d text := coalesce(p_input->>'toDesignation', ''); eff date; ord text := app.norm(p_input->>'orderRef'); nt text := btrim(coalesce(p_input->>'note', ''));
+  ch jsonb;
+begin
+  if coalesce(p_input->>'toOfficeId', '') = '' then perform app.fail('Choose the new office.'); end if;
+  if d = '' then perform app.fail('Choose the designation at the new office.'); end if;
+  if coalesce(p_input->>'effectiveDate', '') = '' then perform app.fail('Choose the effective date.'); end if;
+  eff := (p_input->>'effectiveDate')::date;
+  select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  if cur.status <> 'Active' then perform app.fail('Only active staff can be transferred.'); end if;
+  select * into f from app.offices where id = cur.office_id;
+  select * into t from app.offices where id = p_input->>'toOfficeId';
+  if t.id is null then perform app.fail('Office not found.'); end if;
+  if not app.can_transfer(a, f, t) then
+    perform app.fail(case when a.role = 'HRA' and a.region_id is not null
+      then 'HR&Admin can transfer only between offices of their own Region. Ask HO HRM for transfers between Regions.'
+      else 'Only HR&Admin or HO HRM can make transfers.' end);
+  end if;
+  if f.id = t.id then perform app.fail('Choose a different office.'); end if;
+  if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
+  insert into app.transfers (staff_ref, staff_id, name, program, from_office_id, from_office_name, from_area_id, from_region_id, from_designation,
+    to_office_id, to_office_name, to_area_id, to_region_id, to_designation, effective_date, order_ref, note, created_by, created_by_role)
+  values (cur.id, cur.staff_id, cur.name, cur.program, f.id, app.label(f), f.area_id, f.region_id, cur.designation,
+    t.id, app.label(t), t.area_id, t.region_id, d, eff, ord, nt, app.actor_label(a), a.role)
+  returning * into tr;
+  update app.staff set office_id = t.id, designation = d, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id;
+  perform app.stamp(f.id, a);
+  perform app.stamp(t.id, a);
+  ch := jsonb_build_array(jsonb_build_object('field', 'Office', 'from', tr.from_office_name, 'to', tr.to_office_name));
+  if cur.designation <> d then ch := ch || jsonb_build_object('field', 'Designation', 'from', cur.designation, 'to', d); end if;
+  perform app.log(a, 'TRANSFER', f, cur, ch,
+    'Effective ' || app.fmt_date(eff) || case when ord <> '' then ' · Order ' || ord else '' end || case when nt <> '' then ' · ' || nt else '' end,
+    tr.id::text, t);
+end $$;
+
+-- ---------------------------------------------------------------------------------------- leave
+create function public.api_save_leave(p_token text, p_input jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); st app.staff; o app.offices; prev app.leaves; rec app.leaves; clash app.leaves;
+  df date; dt date; ty text := coalesce(p_input->>'type', ''); ca text := coalesce(p_input->>'category', ''); nt text := btrim(coalesce(p_input->>'note', ''));
+  lid uuid := nullif(p_input->>'id', '')::uuid; ch jsonb := '[]';
+begin
+  if coalesce(p_input->>'from', '') = '' or coalesce(p_input->>'to', '') = '' then perform app.fail('Choose the first and last day of leave.'); end if;
+  df := (p_input->>'from')::date; dt := (p_input->>'to')::date;
+  if dt < df then perform app.fail('The last day is before the first day.'); end if;
+  if ty not in ('Paid', 'Unpaid') then perform app.fail('Choose Paid or Unpaid.'); end if;
+  if ca not in ('Maternity leave', 'Accident', 'Others') then perform app.fail('Choose the leave category.'); end if;
+  if ca = 'Others' and nt = '' then perform app.fail('Write a short note for "Others".'); end if;
+  select * into st from app.staff where id = (p_input->>'staffRef')::uuid;
+  if st.id is null then perform app.fail('Staff record not found.'); end if;
+  if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  o := app.editable_office(st.office_id, a);
+  select * into clash from app.leaves l where l.staff_ref = st.id and not l.cancelled and (lid is null or l.id <> lid)
+    and l.date_from <= dt and df <= l.date_to limit 1;
+  if clash.id is not null then
+    perform app.fail('This overlaps another leave (' || app.fmt_date(clash.date_from) || ' to ' || app.fmt_date(clash.date_to) || '). Change that one instead.');
+  end if;
+  if lid is not null then
+    select * into prev from app.leaves where id = lid and staff_ref = st.id;
+    if prev.id is null then perform app.fail('Leave record not found.'); end if;
+    if prev.date_from <> df then ch := ch || jsonb_build_object('field', 'From', 'from', app.fmt_date(prev.date_from), 'to', app.fmt_date(df)); end if;
+    if prev.date_to <> dt then ch := ch || jsonb_build_object('field', 'To', 'from', app.fmt_date(prev.date_to), 'to', app.fmt_date(dt)); end if;
+    if prev.type <> ty then ch := ch || jsonb_build_object('field', 'Type', 'from', prev.type, 'to', ty); end if;
+    if prev.category <> ca then ch := ch || jsonb_build_object('field', 'Category', 'from', prev.category, 'to', ca); end if;
+    if prev.note <> nt then ch := ch || jsonb_build_object('field', 'Note', 'from', prev.note, 'to', nt); end if;
+    if jsonb_array_length(ch) = 0 then return; end if;
+    update app.leaves set date_from = df, date_to = dt, type = ty, category = ca, note = nt, updated_at = now(), updated_by = app.actor_label(a)
+      where id = lid returning * into rec;
+  else
+    insert into app.leaves (staff_ref, staff_id, name, designation, program, office_id, office_name, area_id, region_id,
+      date_from, date_to, type, category, note, created_by, updated_by)
+    values (st.id, st.staff_id, st.name, st.designation, st.program, o.id, app.label(o), o.area_id, o.region_id,
+      df, dt, ty, ca, nt, app.actor_label(a), app.actor_label(a))
+    returning * into rec;
+  end if;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'LEAVE', o, st, ch,
+    case when prev.id is null then 'Leave recorded: ' else 'Leave changed: ' end || ca || ', ' || ty || '. On leave from ' || app.fmt_date(df) || ' to ' || app.fmt_date(dt)
+      || case when nt <> '' then ' · ' || nt else '' end, rec.id::text);
+end $$;
+
+/** End a leave early (p_end_on = last day) or cancel it (p_end_on null). */
+create function public.api_close_leave(p_token text, p_id uuid, p_end_on date default null) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); l app.leaves; st app.staff; o app.offices; n text;
+begin
+  select * into l from app.leaves where id = p_id for update;
+  if l.id is null then perform app.fail('Leave record not found.'); end if;
+  if l.cancelled then perform app.fail('This leave is already cancelled.'); end if;
+  select * into st from app.staff where id = l.staff_ref;
+  o := app.editable_office(st.office_id, a);
+  if p_end_on is null then
+    update app.leaves set cancelled = true, updated_at = now(), updated_by = app.actor_label(a) where id = l.id;
+    n := 'Leave cancelled (was ' || app.fmt_date(l.date_from) || ' to ' || app.fmt_date(l.date_to) || ')';
+  else
+    if p_end_on < l.date_from then perform app.fail('The last day cannot be before the leave started. Cancel the leave instead.'); end if;
+    if p_end_on >= l.date_to then perform app.fail('Pick a day before the planned last day.'); end if;
+    update app.leaves set date_to = p_end_on, updated_at = now(), updated_by = app.actor_label(a) where id = l.id;
+    n := 'Leave ended early: last day ' || app.fmt_date(p_end_on) || ' (planned ' || app.fmt_date(l.date_to) || ')';
+  end if;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'LEAVE', o, st, '[]', n, l.id::text);
+end $$;
+
+-- ---------------------------------------------------------------------------------------- admin: logins
+create function public.api_list_users(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  return coalesce((select jsonb_agg(row_json order by has_staff, uname) from (
+    select (u.staff_ref is not null) as has_staff, lower(u.username) as uname,
+      jsonb_build_object(
+        'user', jsonb_build_object('id', u.id, 'username', u.username, 'password', '', 'passwordIsDefault', u.password_hash is null,
+          'fullName', coalesce(s.name, u.full_name), 'staffRef', u.staff_ref, 'role', u.role, 'regionId', u.region_id, 'areaId', u.area_id,
+          'officeId', u.office_id, 'isActive', u.is_active),
+        'staff', case when s.id is null then null else app.j_staff(s) end,
+        'office', case when o.id is null then null else app.j_office(o) end,
+        'role', coalesce((app.actor_for(u)).role, u.role, app.role_for(s.designation, o.type)),
+        'derivedRole', case when s.id is null then null else app.role_for(s.designation, o.type) end,
+        'scope', case
+          when coalesce(u.role, app.role_for(s.designation, o.type)) = 'Admin' then 'Everything'
+          when s.id is not null and coalesce(u.role, app.role_for(s.designation, o.type)) in ('RM', 'HRA') then (select name from app.regions where id = o.region_id)
+          when s.id is not null and coalesce(u.role, app.role_for(s.designation, o.type)) = 'AM' then (select name from app.areas where id = o.area_id)
+          when s.id is not null then app.label(o)
+          when u.role = 'HRA' and u.region_id is null then 'All Regions'
+          when u.office_id is not null then (select app.label(x) from app.offices x where x.id = u.office_id)
+          when u.area_id is not null then (select name from app.areas where id = u.area_id)
+          else coalesce((select name from app.regions where id = u.region_id), '') end,
+        'status', case when not u.is_active then 'Deactivated' when s.id is not null and s.status <> 'Active' then 'Staff removed' else 'Active' end
+      ) as row_json
+    from app.users u left join app.staff s on s.id = u.staff_ref left join app.offices o on o.id = s.office_id) q), '[]');
+end $$;
+
+create function public.api_save_manual_user(p_token text, p_input jsonb) returns void
+language plpgsql security definer set search_path = app, public, extensions as $$
+declare a app.actor := app.require_admin(p_token); prev app.users; uname text := lower(btrim(coalesce(p_input->>'username', '')));
+  r text := p_input->>'role'; reg text; ar text; off text; o app.offices; pw text := btrim(coalesce(p_input->>'password', ''));
+  act boolean := coalesce((p_input->>'isActive')::boolean, true); uid text;
+begin
+  if uname !~ '^[a-z0-9._-]{3,40}$' then perform app.fail('Username: 3–40 characters, letters, digits, dot, dash or underscore.'); end if;
+  if app.norm(p_input->>'fullName') = '' then perform app.fail('Full name is required.'); end if;
+  if nullif(p_input->>'id', '') is not null then select * into prev from app.users where id = p_input->>'id'; end if;
+  if exists (select 1 from app.users where lower(username) = uname and id <> coalesce(prev.id, '')) then perform app.fail('Username "' || uname || '" is already taken.'); end if;
+  if r = 'RM' then reg := nullif(p_input->>'regionId', ''); if reg is null then perform app.fail('Choose the Region.'); end if;
+  elsif r = 'HRA' then reg := nullif(p_input->>'regionId', '');
+  elsif r = 'AM' then select region_id, id into reg, ar from app.areas where id = p_input->>'areaId'; if ar is null then perform app.fail('Choose the Area.'); end if;
+  elsif r = 'BM' then select * into o from app.offices where id = p_input->>'officeId' and type = 'Branch'; if o.id is null then perform app.fail('Choose the Branch.'); end if;
+    off := o.id; ar := o.area_id; reg := o.region_id;
+  elsif r = 'Admin' then null;
+  else perform app.fail('Choose a role.'); end if;
+  if prev.staff_ref is not null then perform app.fail('This is a staff login; change the person on the roster instead.'); end if;
+  if prev.id is null and pw = '' then perform app.fail('Set a password for the new user.'); end if;
+  if pw <> '' and length(pw) < 6 then perform app.fail('Password: at least 6 characters.'); end if;
+  if prev.id = a.user_id and (not act or r <> 'Admin') then perform app.fail('You cannot deactivate or demote your own account.'); end if;
+  uid := coalesce(prev.id, 'u-' || gen_random_uuid());
+  insert into app.users (id, username, password_hash, full_name, role, region_id, area_id, office_id, is_active, must_change)
+  values (uid, uname, case when pw <> '' then app.hash(pw) else prev.password_hash end, app.norm(p_input->>'fullName'), r, reg, ar, off, act,
+    case when pw <> '' then true else coalesce(prev.must_change, false) end)
+  on conflict (id) do update set username = excluded.username, password_hash = excluded.password_hash, must_change = excluded.must_change, full_name = excluded.full_name,
+    role = excluded.role, region_id = excluded.region_id, area_id = excluded.area_id, office_id = excluded.office_id, is_active = excluded.is_active;
+  perform app.log(a, 'USER_ADMIN', null, null,
+    case when prev.id is not null and prev.role <> r then jsonb_build_array(jsonb_build_object('field', 'Role', 'from', app.role_label(prev.role), 'to', app.role_label(r))) else '[]' end,
+    case when prev.id is null then 'Created' else 'Updated' end || ' login ' || uname || ' — ' || app.role_label(r));
+end $$;
+
+/** Admin actions on any login. p_change keys: isActive, password (null = back to the default), roleOverride. */
+create function public.api_update_login(p_token text, p_user_id text, p_change jsonb) returns text
+language plpgsql security definer set search_path = app, public, extensions as $$
+declare a app.actor := app.require_admin(p_token); u app.users; s app.staff; ch jsonb := '[]'; shown text; pw text;
+begin
+  select * into u from app.users where id = p_user_id;
+  if u.id is null then perform app.fail('Login not found.'); end if;
+  if p_change ? 'isActive' and (p_change->>'isActive')::boolean <> u.is_active then
+    if u.id = a.user_id then perform app.fail('You cannot deactivate your own account.'); end if;
+    update app.users set is_active = (p_change->>'isActive')::boolean where id = u.id;
+    ch := ch || jsonb_build_object('field', 'Status', 'from', case when u.is_active then 'Active' else 'Deactivated' end,
+      'to', case when (p_change->>'isActive')::boolean then 'Active' else 'Deactivated' end);
+  end if;
+  if p_change ? 'password' then
+    if jsonb_typeof(p_change->'password') = 'null' then
+      if u.staff_ref is null then perform app.fail('Only staff logins have a default password. Type a new one instead.'); end if;
+      select * into s from app.staff where id = u.staff_ref;
+      update app.users set password_hash = null, must_change = false, failed_count = 0, locked_until = null where id = u.id;
+      shown := app.default_pw(s);
+      ch := ch || jsonb_build_object('field', 'Password', 'from', '', 'to', 'reset to default');
+    else
+      pw := btrim(p_change->>'password');
+      if length(pw) < 6 then perform app.fail('Password: at least 6 characters.'); end if;
+      update app.users set password_hash = app.hash(pw), must_change = true, failed_count = 0, locked_until = null where id = u.id;
+      ch := ch || jsonb_build_object('field', 'Password', 'from', '', 'to', 'reset');
+    end if;
+  end if;
+  if p_change ? 'roleOverride' then
+    if u.staff_ref is null then perform app.fail('Use Edit for this login.'); end if;
+    if u.id = a.user_id then perform app.fail('You cannot change your own role.'); end if;
+    update app.users set role = nullif(p_change->>'roleOverride', '') where id = u.id;
+    ch := ch || jsonb_build_object('field', 'Role', 'from', app.role_label(u.role), 'to', app.role_label(nullif(p_change->>'roleOverride', '')));
+  end if;
+  if jsonb_array_length(ch) = 0 then return null; end if;
+  perform app.log(a, 'USER_ADMIN', null, null, ch, 'Login ' || u.username || ' (' || u.full_name || ')');
+  return shown;
+end $$;
+
+/** People who can sign in from the roster, with their default password while they still use it. */
+create function public.api_login_list(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  return coalesce((select jsonb_agg(jsonb_build_object(
+      'username', u.username, 'name', s.name, 'designation', s.designation, 'program', s.program, 'office', app.label(o), 'officeType', o.type,
+      'area', coalesce((select name from app.areas where id = o.area_id), ''), 'region', (select name from app.regions where id = o.region_id),
+      'role', coalesce(u.role, app.role_for(s.designation, o.type)),
+      'password', case when u.password_hash is null then app.default_pw(s) else '' end,
+      'passwordSource', case when u.password_hash is null then app.pw_source(s) else 'Changed by the user' end,
+      'note', case when (select count(*) from app.staff s2 where s2.staff_id = s.staff_id and s2.status = 'Active') > 1
+        then 'Staff ID ' || s.staff_id || ' is used by two people; this login is ' || u.username else '' end)
+    order by o.region_id, o.area_id nulls first, o.name, s.name)
+    from app.users u join app.staff s on s.id = u.staff_ref join app.offices o on o.id = s.office_id
+    where u.is_active and s.status = 'Active' and coalesce(u.role, app.role_for(s.designation, o.type)) <> 'Staff'), '[]');
+end $$;
+
+-- ---------------------------------------------------------------------------------------- admin: offices
+create function app.office_log(a app.actor, o app.offices, ch jsonb, n text) returns void language sql as $$
+  select app.log(a, 'OFFICE_ADMIN', o, null, ch, n) $$;
+
+create function public.api_add_area(p_token text, p_region_id text, p_name text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); r app.regions; n text := app.norm(p_name); aid text; o app.offices;
+begin
+  select * into r from app.regions where id = p_region_id;
+  if r.id is null then perform app.fail('Choose the Region.'); end if;
+  if n = '' then perform app.fail('Area name is required.'); end if;
+  if n !~* 'area$' then n := n || ' Area'; end if;
+  aid := 'a-' || substr(r.id, 3) || '-' || app.slug(regexp_replace(n, '\s*Area$', '', 'i'));
+  if exists (select 1 from app.areas where id = aid) then perform app.fail(n || ' already exists in ' || r.name || '.'); end if;
+  insert into app.areas values (aid, n, r.id);
+  insert into app.offices (id, name, type, region_id, area_id) values ('ao-' || substr(aid, 3), n || ' Office', 'Area Office', r.id, aid) returning * into o;
+  perform app.office_log(a, o, '[]', 'Added ' || n || ' and its Area Office to ' || r.name);
+end $$;
+
+create function public.api_add_branch(p_token text, p_area_id text, p_name text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); ar app.areas; n text := app.norm(p_name); oid text; o app.offices;
+begin
+  select * into ar from app.areas where id = p_area_id;
+  if ar.id is null then perform app.fail('Choose the Area.'); end if;
+  if n = '' then perform app.fail('Branch name is required.'); end if;
+  if n !~* 'branch' then n := n || ' Branch'; end if;
+  oid := 'b-' || substr(ar.region_id, 3) || '-' || app.slug(n);
+  if exists (select 1 from app.offices where id = oid) then perform app.fail(n || ' already exists in this Region.'); end if;
+  insert into app.offices (id, name, type, region_id, area_id) values (oid, n, 'Branch', ar.region_id, ar.id) returning * into o;
+  perform app.office_log(a, o, '[]', 'Added ' || n || ' to ' || ar.name);
+end $$;
+
+create function public.api_rename_office(p_token text, p_office_id text, p_name text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices; n text := app.norm(p_name); old text;
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if n = '' then perform app.fail('Name is required.'); end if;
+  if n = o.name then return; end if;
+  old := o.name;
+  update app.offices set name = n where id = o.id returning * into o;
+  perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Name', 'from', old, 'to', n)), 'Renamed office');
+end $$;
+
+create function public.api_set_office_active(p_token text, p_office_id text, p_active boolean) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices;
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if o.is_active = p_active then return; end if;
+  if not p_active and exists (select 1 from app.staff where office_id = o.id and status = 'Active') then
+    perform app.fail('Transfer or remove the active staff of this office first.');
+  end if;
+  update app.offices set is_active = p_active where id = o.id;
+  perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Status',
+    'from', case when o.is_active then 'Active' else 'Deactivated' end, 'to', case when p_active then 'Active' else 'Deactivated' end)),
+    case when p_active then 'Reactivated office' else 'Deactivated office' end);
+end $$;
+
+create function public.api_move_branch(p_token text, p_office_id text, p_area_id text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices; ar app.areas; old text;
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if o.type <> 'Branch' then perform app.fail('Only branches can be moved.'); end if;
+  select * into ar from app.areas where id = p_area_id;
+  if ar.id is null then perform app.fail('Choose the Area.'); end if;
+  if o.area_id = ar.id then return; end if;
+  old := (select name from app.areas where id = o.area_id);
+  update app.offices set area_id = ar.id, region_id = ar.region_id where id = o.id returning * into o;
+  perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Area', 'from', old, 'to', ar.name)), 'Moved branch');
+end $$;
+
+-- ---------------------------------------------------------------------------------------- admin: lists & settings
+create function public.api_save_designations(p_token text, p_list jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); x jsonb;
+begin
+  for x in select * from jsonb_array_elements(p_list) loop
+    if app.norm(x->>'name') = '' then perform app.fail('A designation name is empty.'); end if;
+    if coalesce(x->>'abbr', '') !~ '^[a-z0-9]{1,12}$' then perform app.fail('Password code for "' || (x->>'name') || '": 1–12 lower-case letters or digits.'); end if;
+  end loop;
+  if (select count(*) from jsonb_array_elements(p_list)) <> (select count(distinct (x->>'level') || '|' || lower(app.norm(x->>'name'))) from jsonb_array_elements(p_list) x) then
+    perform app.fail('A designation appears twice in the same list.');
+  end if;
+  insert into app.meta values ('designations', p_list) on conflict (key) do update set value = excluded.value;
+  perform app.log(a, 'SETTINGS', null, null, '[]', 'Updated designation lists');
+end $$;
+
+create function public.api_rename_designation(p_token text, p_level text, p_from text, p_to text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); n text := app.norm(p_to); cnt int;
+begin
+  if n = '' then perform app.fail('Name is required.'); end if;
+  if exists (select 1 from jsonb_array_elements(app.designations()) x where x->>'level' = p_level and x->>'name' = n) then
+    perform app.fail('"' || n || '" already exists in the ' || p_level || ' list.');
+  end if;
+  update app.meta set value = (select jsonb_agg(case when x->>'level' = p_level and x->>'name' = p_from then jsonb_set(x, '{name}', to_jsonb(n)) else x end)
+    from jsonb_array_elements(app.designations()) x) where key = 'designations';
+  update app.staff s set designation = n from app.offices o
+    where o.id = s.office_id and app.level_of(o.type) = p_level and s.designation = p_from;
+  get diagnostics cnt = row_count;
+  perform app.log(a, 'SETTINGS', null, null, jsonb_build_array(jsonb_build_object('field', p_level || ' designation', 'from', p_from, 'to', n)),
+    'Renamed on ' || cnt || ' staff records');
+end $$;
+
+create function public.api_save_settings(p_token text, p_settings jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); old jsonb := app.settings(); ch jsonb := '[]';
+begin
+  if (old->>'staleDays') <> (p_settings->>'staleDays') then
+    ch := ch || jsonb_build_object('field', 'Stale after (days)', 'from', old->>'staleDays', 'to', p_settings->>'staleDays');
+  end if;
+  if (old->>'forcePasswordChange') <> (p_settings->>'forcePasswordChange') then
+    ch := ch || jsonb_build_object('field', 'Ask to change default password', 'from', old->>'forcePasswordChange', 'to', p_settings->>'forcePasswordChange');
+  end if;
+  if jsonb_array_length(ch) = 0 then return; end if;
+  insert into app.meta values ('settings', p_settings) on conflict (key) do update set value = excluded.value;
+  perform app.log(a, 'SETTINGS', null, null, ch);
+end $$;
+
+-- ---------------------------------------------------------------------------------------- admin: import
+/** Step 1: offices and lists. Replace mode deletes all roster data first (HO logins and the activity log stay). */
+create function public.api_import_begin(p_token text, p_mode text, p_regions jsonb, p_areas jsonb, p_offices jsonb, p_designations jsonb default null) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  if p_mode not in ('replace', 'merge') then perform app.fail('Unknown import mode.'); end if;
+  if p_mode = 'replace' then
+    delete from app.leaves; delete from app.transfers;
+    delete from app.users where staff_ref is not null;
+    delete from app.staff; delete from app.offices; delete from app.areas; delete from app.regions;
+  end if;
+  insert into app.regions select x->>'id', x->>'name' from jsonb_array_elements(p_regions) x on conflict (id) do nothing;
+  insert into app.areas select x->>'id', x->>'name', x->>'regionId' from jsonb_array_elements(p_areas) x on conflict (id) do nothing;
+  insert into app.offices (id, name, type, region_id, area_id, last_updated_on, last_updated_by)
+    select x->>'id', x->>'name', x->>'type', x->>'regionId', nullif(x->>'areaId', ''), (x->>'lastUpdatedOn')::timestamptz, x->>'lastUpdatedBy'
+    from jsonb_array_elements(p_offices) x
+    on conflict (id) do update set is_active = true;
+  if p_designations is not null then
+    insert into app.meta values ('designations', p_designations) on conflict (key) do update set value = excluded.value;
+  end if;
+end $$;
+
+/** Step 2 (repeat per batch of up to 1,000): staff rows, each with its login record. */
+create function public.api_import_staff(p_token text, p_mode text, p_rows jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); x jsonb; s app.staff; added int := 0; skipped int := 0; v_by text;
+begin
+  v_by := app.actor_label(a) || ' — import';
+  for x in select * from jsonb_array_elements(p_rows) loop
+    if p_mode = 'merge' and exists (select 1 from app.staff where staff_id = x->>'staffId' and status = 'Active') then
+      skipped := skipped + 1; continue;
+    end if;
+    insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, joined_on, created_by, updated_by)
+    values (x->>'staffId', x->>'name', coalesce(x->>'designation', ''), coalesce(x->>'program', ''), coalesce(x->>'remarks', ''), x->>'officeId',
+      nullif(x->>'dob', '')::date, nullif(x->>'joinedOn', '')::date, v_by, v_by)
+    returning * into s;
+    insert into app.users (id, username, full_name, staff_ref) values ('u-' || s.id, app.unique_username(s.staff_id), s.name, s.id);
+    added := added + 1;
+  end loop;
+  return jsonb_build_object('added', added, 'skipped', skipped);
+end $$;
+
+/** Step 3: log it. */
+create function public.api_import_finish(p_token text, p_note text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  perform app.log(a, 'IMPORT', null, null, '[]', p_note, null, null, true);
+  return jsonb_build_object('logins', (select count(*) from app.users u join app.staff s on s.id = u.staff_ref join app.offices o on o.id = s.office_id
+    where s.status = 'Active' and coalesce(u.role, app.role_for(s.designation, o.type)) <> 'Staff'));
+end $$;
+
+create function public.api_backup(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token);
+begin
+  return jsonb_build_object('app', 'pmuk-staff-tracker', 'source', 'database', 'exportedAt', app.iso(now()),
+    'regions', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.regions x),
+    'areas', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.areas x),
+    'offices', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.offices x),
+    'staff', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.staff x),
+    'users', (select coalesce(jsonb_agg(to_jsonb(x) - 'password_hash'), '[]') from app.users x),
+    'transfers', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.transfers x),
+    'leaves', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.leaves x),
+    'activity', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.activity x),
+    'meta', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.meta x));
+end $$;
+
+-- Keep-alive: a free Supabase project pauses after about a week with no use. The GitHub "keep-alive"
+-- workflow calls this every 3 days. It reads one value and returns; no login, no data shown.
+create function public.api_ping() returns text language sql stable security definer set search_path = app, public as $$
+  select 'ok ' || coalesce((select value::text from app.meta where key = 'version'), '0') $$;
+
+-- ---------------------------------------------------------------------------------------- permissions
+revoke all on all tables in schema app from public;
+revoke execute on all functions in schema app from public;
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.proname like 'api\_%' loop
+    execute format('revoke all on function %s from public', f.sig);
+    if exists (select 1 from pg_roles where rolname = 'anon') then execute format('grant execute on function %s to anon, authenticated', f.sig); end if;
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------------------------- starting data
+insert into app.meta values ('version', '0');
+insert into app.meta values ('designations', '[{"name":"Assistant Director & Regional Manager","level":"Region","order":0,"retired":false,"abbr":"rm"},{"name":"Assistant Director (Recovery)","level":"Region","order":1,"retired":false,"abbr":"adr"},{"name":"Senior Manager (Finance & Accounts)","level":"Region","order":2,"retired":false,"abbr":"smfa"},{"name":"Manager (Finance & Accounts)","level":"Region","order":3,"retired":false,"abbr":"mfa"},{"name":"Senior Manager (HR&Admin)","level":"Region","order":4,"retired":false,"abbr":"smhra"},{"name":"Manager (HR&Admin)","level":"Region","order":5,"retired":false,"abbr":"mhra"},{"name":"Assistant Manager (HR&Admin)","level":"Region","order":6,"retired":false,"abbr":"amhra"},{"name":"Senior Manager (Audit)","level":"Region","order":7,"retired":false,"abbr":"smaudit"},{"name":"Manager (Audit)","level":"Region","order":8,"retired":false,"abbr":"maudit"},{"name":"Senior Manager (Monitoring)","level":"Region","order":9,"retired":false,"abbr":"smmon"},{"name":"Manager (Monitoring) (BSRM)","level":"Region","order":10,"retired":false,"abbr":"bsrm"},{"name":"Manager (Legal)","level":"Region","order":11,"retired":false,"abbr":"legal"},{"name":"Branch Manager","level":"Region","order":12,"retired":false,"abbr":"bm"},{"name":"Driver","level":"Region","order":13,"retired":false,"abbr":"driver"},{"name":"Speed boat Driver","level":"Region","order":14,"retired":false,"abbr":"driver"},{"name":"Office Assistant","level":"Region","order":15,"retired":false,"abbr":"oa"},{"name":"Security Guard","level":"Region","order":16,"retired":false,"abbr":"sg"},{"name":"Senior Manager & Area Manager","level":"Area","order":0,"retired":false,"abbr":"am"},{"name":"Office Assistant","level":"Area","order":1,"retired":false,"abbr":"oa"},{"name":"Branch Manager","level":"Branch","order":0,"retired":false,"abbr":"bm"},{"name":"Assistant Branch Manager (Accounts)","level":"Branch","order":1,"retired":false,"abbr":"abma"},{"name":"Assistant Branch Manager (Acc) Inc. CM-1","level":"Branch","order":2,"retired":false,"abbr":"abma"},{"name":"Assistant Branch Manager (Loan)","level":"Branch","order":3,"retired":false,"abbr":"abml"},{"name":"Assistant Branch Manager (Loan) (Recovery)","level":"Branch","order":4,"retired":false,"abbr":"abml"},{"name":"Community Manager-1","level":"Branch","order":5,"retired":false,"abbr":"cm"},{"name":"Community Manager-1 (Recovery)","level":"Branch","order":6,"retired":false,"abbr":"cm"},{"name":"Community Manager-2","level":"Branch","order":7,"retired":false,"abbr":"cm"},{"name":"Community Manager-2 (Recovery)","level":"Branch","order":8,"retired":false,"abbr":"cm"},{"name":"Recovery Officer (BM)","level":"Branch","order":9,"retired":false,"abbr":"ro"},{"name":"Technical Assistant-2","level":"Branch","order":10,"retired":false,"abbr":"ta"},{"name":"Office Assistant","level":"Branch","order":11,"retired":false,"abbr":"oa"}]'::jsonb);
+insert into app.meta values ('settings', '{"staleDays":30,"forcePasswordChange":false}'::jsonb);
+-- HO Admin login. The app makes you choose a new password at the first sign-in.
+insert into app.users (id, username, password_hash, full_name, role, must_change) values ('u-admin', 'admin', app.hash('Admin@2026'), 'Fardeen Ahmed', 'Admin', true);
+
+-- make the Supabase API see the new functions and settings straight away
+notify pgrst, 'reload schema';
+notify pgrst, 'reload config';
+
+select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the MF Field Staff Status file.' as result;

@@ -1,0 +1,65 @@
+// ============================================================================
+// Storage adapter — the ONLY module the screens use for data.
+// It forwards every call to one of two implementations with the same functions:
+//   store.local.ts   Phase 1: data in this browser (IndexedDB). Used when no database is configured.
+//   store.remote.ts  Phase 2: the shared Supabase database (supabase/schema.sql). Used when config.ts has a URL and key.
+// ============================================================================
+
+import * as L from './store.local';
+import * as R from './store.remote';
+import { REMOTE } from '../config';
+
+export { StoreError, leaveText } from './store.local';
+export type {
+  ActivityFilter, ImportResult, LeaveInput, LoginListRow, ManualUserInput, Model, RemoveInput, SearchResult, StaffInput,
+  StoreEvent, TransferInput, UserRow,
+} from './store.local';
+
+type Api = Omit<typeof L, 'StoreError' | 'leaveText'>;
+// The remote side must offer every function the local side has, with compatible types.
+const impl: Api = REMOTE ? (R as unknown as Api) : L;
+const _typeCheck: { [K in keyof Api]: unknown } = R; // compile error here = store.remote.ts is missing a function
+void _typeCheck;
+
+function fwd<K extends keyof Api>(k: K): Api[K] {
+  return ((...a: unknown[]) => (impl[k] as (...x: unknown[]) => unknown)(...a)) as Api[K];
+}
+
+export const isRemote = REMOTE;
+export const ready = fwd('ready');
+export const storageKind = fwd('storageKind');
+export const subscribe = fwd('subscribe');
+export const login = fwd('login');
+export const logout = fwd('logout');
+export const restoreSession = fwd('restoreSession');
+export const changePassword = fwd('changePassword');
+export const loadModel = fwd('loadModel');
+export const findActiveByStaffId = fwd('findActiveByStaffId');
+export const search = fwd('search');
+export const listActivity = fwd('listActivity');
+export const markRead = fwd('markRead');
+export const addStaff = fwd('addStaff');
+export const updateStaff = fwd('updateStaff');
+export const removeStaff = fwd('removeStaff');
+export const restoreStaff = fwd('restoreStaff');
+export const markReviewed = fwd('markReviewed');
+export const transferStaff = fwd('transferStaff');
+export const saveLeave = fwd('saveLeave');
+export const closeLeave = fwd('closeLeave');
+export const listUsers = fwd('listUsers');
+export const saveManualUser = fwd('saveManualUser');
+export const updateLogin = fwd('updateLogin');
+export const loginList = fwd('loginList');
+export const addArea = fwd('addArea');
+export const addBranch = fwd('addBranch');
+export const renameOffice = fwd('renameOffice');
+export const setOfficeActive = fwd('setOfficeActive');
+export const moveBranch = fwd('moveBranch');
+export const saveDesignations = fwd('saveDesignations');
+export const renameDesignation = fwd('renameDesignation');
+export const saveSettings = fwd('saveSettings');
+export const commitImport = fwd('commitImport');
+export const exportBackup = fwd('exportBackup');
+export const restoreBackup = fwd('restoreBackup');
+export const resetDemo = fwd('resetDemo');
+export const demoLogins = fwd('demoLogins');

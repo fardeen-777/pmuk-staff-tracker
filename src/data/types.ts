@@ -1,0 +1,190 @@
+// Data model. Phase 2 Postgres tables use the same shapes.
+
+/**
+ * Admin = HO HRM (everything). RM / AM / BM = roster editors for their Region / Area / Branch (add, edit, remove,
+ * leave; no transfers). HRA = HR&Admin (transfers only, within their Region or everywhere when no Region is set).
+ * Staff = everyone else: on the roster, but cannot sign in.
+ */
+export type Role = 'Admin' | 'RM' | 'AM' | 'BM' | 'HRA' | 'Staff';
+export type OfficeType = 'Region Office' | 'Area Office' | 'Branch';
+export type Program = 'PME' | 'PMF' | 'Common';
+export type DesignationLevel = 'Region' | 'Area' | 'Branch';
+export type StaffStatus = 'Active' | 'Removed';
+export type RemoveReason = 'Resigned' | 'Terminated' | 'Retired' | 'Deceased' | 'Other';
+export type LeaveType = 'Paid' | 'Unpaid';
+export type LeaveCategory = 'Maternity leave' | 'Accident' | 'Others';
+export type ActionType =
+  | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
+  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS';
+
+export interface Region { id: string; name: string }
+export interface Area { id: string; name: string; regionId: string }
+
+export interface Office {
+  id: string;
+  name: string;
+  type: OfficeType;
+  regionId: string;
+  areaId: string | null;
+  lastUpdatedOn: string | null; // ISO timestamp
+  lastUpdatedBy: string | null;
+  lastReviewedOn: string | null;
+  lastReviewedBy: string | null;
+  isActive: boolean;
+}
+
+export interface Staff {
+  id: string; // uuid — stays the same across transfers
+  staffId: string; // TEXT — never a number
+  name: string;
+  designation: string;
+  program: Program | '';
+  remarks: string;
+  officeId: string; // current office
+  dob: string | null; // yyyy-mm-dd, used for the default password
+  joinedOn: string | null; // yyyy-mm-dd from the source file, when known
+  status: StaffStatus;
+  removedReason: string | null;
+  removedNote: string | null;
+  removedOn: string | null; // effective date, yyyy-mm-dd
+  removedBy: string | null;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/** One row per transfer. The staff record itself just moves to the new office. */
+export interface Transfer {
+  id: string;
+  staffRef: string;
+  staffId: string;
+  name: string;
+  program: Program | '';
+  fromOfficeId: string;
+  fromOfficeName: string;
+  fromAreaId: string | null;
+  fromRegionId: string;
+  fromDesignation: string;
+  toOfficeId: string;
+  toOfficeName: string;
+  toAreaId: string | null;
+  toRegionId: string;
+  toDesignation: string;
+  effectiveDate: string; // yyyy-mm-dd
+  orderRef: string; // office order / memo number
+  note: string;
+  createdAt: string;
+  createdBy: string;
+  createdByRole: Role;
+}
+
+export interface Leave {
+  id: string;
+  staffRef: string;
+  staffId: string;
+  name: string;
+  designation: string;
+  program: Program | '';
+  officeId: string; // office at the time the leave was recorded
+  officeName: string;
+  areaId: string | null;
+  regionId: string;
+  from: string; // yyyy-mm-dd
+  to: string; // yyyy-mm-dd, inclusive
+  type: LeaveType;
+  category: LeaveCategory;
+  note: string;
+  cancelled: boolean;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+/**
+ * A login. Staff accounts (staffRef set) take their role and scope from the person's current designation and
+ * office, so they follow transfers and stop working when the person is removed. Manual accounts (staffRef null)
+ * carry their own role and scope (e.g. the HO Admin, an HO HR&Admin officer).
+ */
+export interface User {
+  id: string;
+  username: string; // Staff ID for staff accounts
+  password: string; // Phase 1 only — prototype, not secure
+  passwordIsDefault: boolean;
+  fullName: string;
+  staffRef: string | null;
+  role: Role | null; // manual accounts: the role. Staff accounts: an override, or null to follow the designation
+  regionId: string | null; // manual accounts only
+  areaId: string | null;
+  officeId: string | null;
+  isActive: boolean;
+}
+
+/** The signed-in person, with role and scope worked out. */
+export interface Actor {
+  userId: string;
+  username: string;
+  fullName: string;
+  role: Role;
+  regionId: string | null;
+  areaId: string | null;
+  officeId: string | null;
+  staffRef: string | null;
+  passwordIsDefault: boolean;
+}
+
+export interface Change { field: string; from: string; to: string }
+
+export interface Activity {
+  id: string;
+  timestamp: string;
+  userId: string;
+  userName: string;
+  role: Role;
+  actorOffice: string;
+  action: ActionType;
+  officeId: string | null;
+  officeName: string | null;
+  regionId: string | null;
+  areaId: string | null;
+  toOfficeId: string | null; // transfers
+  toOfficeName: string | null;
+  toRegionId: string | null;
+  toAreaId: string | null;
+  staffRef: string | null;
+  staffName: string | null;
+  staffId: string | null;
+  summary: string | null;
+  changes: Change[];
+  note: string | null;
+  linkId: string | null;
+  readByAdmin: boolean;
+}
+
+export interface Designation { name: string; level: DesignationLevel; order: number; retired: boolean; abbr: string }
+
+export interface Settings {
+  staleDays: number;
+  forcePasswordChange: boolean; // ask users still on the default password to change it after signing in
+}
+
+export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
+  'Region Office': 'Region',
+  'Area Office': 'Area',
+  Branch: 'Branch',
+};
+
+export const PROGRAMS: Program[] = ['PME', 'PMF', 'Common'];
+export const REMOVE_REASONS: RemoveReason[] = ['Resigned', 'Terminated', 'Retired', 'Deceased', 'Other'];
+export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
+export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];
+
+export const ROLE_LABEL: Record<Role, string> = {
+  Admin: 'Admin (HO HRM)',
+  RM: 'Regional Manager',
+  AM: 'Area Manager',
+  BM: 'Branch Manager',
+  HRA: 'HR&Admin',
+  Staff: 'No login',
+};

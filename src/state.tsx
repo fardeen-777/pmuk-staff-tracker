@@ -1,0 +1,172 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import * as store from './data/store';
+import type { Activity } from './data/types';
+
+export type SummaryTab = 'region' | 'area' | 'office' | 'designation';
+export type AdminTab = 'users' | 'offices' | 'designations' | 'data';
+export type Route =
+  | { page: 'home' }
+  | { page: 'office'; id: string }
+  | { page: 'search' }
+  | { page: 'summary'; tab: SummaryTab }
+  | { page: 'activity' }
+  | { page: 'leave' }
+  | { page: 'transfers' }
+  | { page: 'admin'; tab: AdminTab };
+
+// Hash names use only ASCII letters, digits and hyphens.
+export function parseHash(h: string): Route {
+  const s = h.replace(/^#/, '');
+  if (s.startsWith('office-')) return { page: 'office', id: s.slice(7) };
+  if (s === 'search') return { page: 'search' };
+  if (s.startsWith('summary')) {
+    const tab = s.slice(8) as SummaryTab;
+    return { page: 'summary', tab: ['region', 'area', 'office', 'designation'].includes(tab) ? tab : 'region' };
+  }
+  if (s === 'activity') return { page: 'activity' };
+  if (s === 'leave') return { page: 'leave' };
+  if (s === 'transfers') return { page: 'transfers' };
+  if (s.startsWith('admin')) {
+    const tab = s.slice(6) as AdminTab;
+    return { page: 'admin', tab: ['users', 'offices', 'designations', 'data'].includes(tab) ? tab : 'users' };
+  }
+  return { page: 'home' };
+}
+export function toHash(r: Route): string {
+  switch (r.page) {
+    case 'home': return '';
+    case 'office': return 'office-' + r.id;
+    case 'search': return 'search';
+    case 'summary': return 'summary-' + r.tab;
+    case 'activity': return 'activity';
+    case 'leave': return 'leave';
+    case 'transfers': return 'transfers';
+    case 'admin': return 'admin-' + r.tab;
+  }
+}
+
+export interface SummaryFilter {
+  regionId: string;
+  areaId: string;
+  type: string;
+  since: string; // yyyy-mm-dd
+  notUpdatedOnly: boolean;
+}
+
+interface Toast { id: number; text: ReactNode; kind: 'ok' | 'error' | 'info' }
+
+interface Ctx {
+  model: store.Model;
+  route: Route;
+  nav: (r: Route, opts?: { highlight?: string; breakdown?: boolean }) => void;
+  highlight: string | null;
+  openBreakdown: boolean;
+  refresh: () => Promise<void>;
+  toast: (text: ReactNode, kind?: Toast['kind']) => void;
+  toasts: Toast[];
+  dismissToast: (id: number) => void;
+  summaryFilter: SummaryFilter;
+  setSummaryFilter: (f: Partial<SummaryFilter>) => void;
+  liveActivity: Activity[]; // newest remote changes this session (admin)
+  version: number; // bumps on every data change, for screens that load their own data
+  logout: () => void;
+}
+
+const AppCtx = createContext<Ctx | null>(null);
+
+export function useApp(): Ctx {
+  const c = useContext(AppCtx);
+  if (!c) throw new Error('useApp outside provider');
+  return c;
+}
+
+/** Run an async store call and turn its error into a toast. Returns true on success. */
+export function useAction() {
+  const { toast } = useApp();
+  return useCallback(
+    async (fn: () => Promise<unknown>, okText?: ReactNode): Promise<boolean> => {
+      try {
+        await fn();
+        if (okText) toast(okText, 'ok');
+        return true;
+      } catch (e) {
+        toast((e as Error).message || 'Something went wrong.', 'error');
+        return false;
+      }
+    },
+    [toast],
+  );
+}
+
+export function AppProvider({ initial, onLogout, children }: { initial: store.Model; onLogout: (msg?: string) => void; children: ReactNode }) {
+  const [model, setModel] = useState(initial);
+  const [route, setRoute] = useState<Route>(() => parseHash(location.hash));
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const [openBreakdown, setOpenBreakdown] = useState(false);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [liveActivity, setLive] = useState<Activity[]>([]);
+  const [version, setVersion] = useState(0);
+  const [summaryFilter, setSF] = useState<SummaryFilter>(() => {
+    const d = new Date();
+    const since = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(d).slice(0, 8) + '01';
+    return { regionId: '', areaId: '', type: '', since, notUpdatedOnly: false };
+  });
+  const tid = useRef(1);
+
+  const toast = useCallback((text: ReactNode, kind: Toast['kind'] = 'info') => {
+    const id = tid.current++;
+    setToasts((t) => [...t.slice(-3), { id, text, kind }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 4500);
+  }, []);
+  const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+
+  const refresh = useCallback(async () => {
+    try {
+      setModel(await store.loadModel());
+      setVersion((v) => v + 1);
+    } catch {
+      onLogout('Your session ended. Please sign in again.');
+    }
+  }, [onLogout]);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash(location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(
+    () =>
+      store.subscribe((e) => {
+        if (e.loggedOut) return onLogout('Your account was deactivated or changed. Please sign in again.');
+        void refresh();
+        if (e.source === 'remote' && model.me.role === 'Admin') {
+          const fresh = e.newActivity.filter((a) => a.action !== 'LOGIN' && !a.readByAdmin);
+          if (fresh.length) setLive((l) => [...fresh, ...l].slice(0, 50));
+        }
+      }),
+    [refresh, onLogout, model.me.role],
+  );
+
+  const nav = useCallback((r: Route, opts?: { highlight?: string; breakdown?: boolean }) => {
+    setHighlight(opts?.highlight ?? null);
+    setOpenBreakdown(!!opts?.breakdown);
+    const h = toHash(r);
+    try {
+      if (location.hash.replace(/^#/, '') !== h) location.hash = h;
+    } catch { /* hash blocked */ }
+    setRoute(r);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const setSummaryFilter = useCallback((f: Partial<SummaryFilter>) => setSF((s) => ({ ...s, ...f })), []);
+
+  const value = useMemo<Ctx>(
+    () => ({
+      model, route, nav, highlight, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version,
+      logout: () => onLogout(),
+    }),
+    [model, route, nav, highlight, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version, onLogout],
+  );
+  return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
+}
