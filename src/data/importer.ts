@@ -1,7 +1,8 @@
 // §7.2 Excel import. Pure parsing — turns workbooks into an ImportPlan the Admin previews before committing.
 // Reads two layouts:
 //   1. MF Field Staff Status workbook, sheet "All". Columns are found by their header (PIN / Staff ID, Name, Designation,
-//      Branch, Area, Region, Date of Birth, Joining Date at PMUK); without a header row, columns 1–6 are used.
+//      Branch, Area, Region, Date of Birth, Joining Date at PMUK, and optionally PME / PMF and Remarks);
+//      without a header row, columns 1–6 are used.
 //   2. The 19 region tracker files (*_Region_Staff_Tracker_*.xlsx): Summary + Region Office + Area Office + one sheet per branch
 
 import * as XLSX from 'xlsx';
@@ -138,7 +139,7 @@ class Builder {
 
 // ---------- Layout 1: "All" sheet ----------
 function allColumns(rows: Row[]) {
-  const c = { id: 1, name: 2, desig: 3, branch: 4, area: 5, region: 6, dob: -1, join: -1 };
+  const c = { id: 1, name: 2, desig: 3, branch: 4, area: 5, region: 6, dob: -1, join: -1, prog: -1, rem: -1 };
   for (let i = 0; i < Math.min(rows.length, 15); i++) {
     const h = (rows[i] ?? []).map((x) => normText(x).toLowerCase());
     const id = h.findIndex((x) => x === 'pin' || x === 'staff id' || x === 'staff id no');
@@ -148,6 +149,8 @@ function allColumns(rows: Row[]) {
     return {
       id, desig, name: find('name'), branch: find('branch'), area: find('area'), region: find('region', 'zone'),
       dob: find('date of birth', 'dob', 'birth date'), join: find('joining date'),
+      // optional: a "PME / PMF" (or "Program") column wins over the program worked out from the designation
+      prog: find('pme / pmf', 'pme/pmf', 'program'), rem: find('remarks', 'remark'),
     };
   }
   return c;
@@ -171,7 +174,8 @@ function parseAllSheet(b: Builder, rows: Row[]) {
       const a = b.area(reg, areaName);
       office = b.office('Area Office', reg, a, `${a.name} Office`);
     } else office = b.regionOffice(reg);
-    b.addStaff(office, r[c.id], r[c.name], r[c.desig], null, null, true, c.dob >= 0 ? r[c.dob] : null, c.join >= 0 ? r[c.join] : null);
+    b.addStaff(office, r[c.id], r[c.name], r[c.desig], c.prog >= 0 ? r[c.prog] : null, c.rem >= 0 ? r[c.rem] : null, true,
+      c.dob >= 0 ? r[c.dob] : null, c.join >= 0 ? r[c.join] : null);
   }
 }
 
