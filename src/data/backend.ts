@@ -2,8 +2,8 @@
 // (private windows, some embedded previews). Only store.ts imports this file.
 // Phase 2 deletes this file and re-implements store.ts on Supabase.
 
-export type StoreName = 'regions' | 'areas' | 'offices' | 'staff' | 'users' | 'activity' | 'transfers' | 'leaves' | 'meta';
-export const ALL_STORES: StoreName[] = ['regions', 'areas', 'offices', 'staff', 'users', 'activity', 'transfers', 'leaves', 'meta'];
+export type StoreName = 'regions' | 'areas' | 'offices' | 'staff' | 'users' | 'activity' | 'transfers' | 'leaves' | 'resignations' | 'meta';
+export const ALL_STORES: StoreName[] = ['regions', 'areas', 'offices', 'staff', 'users', 'activity', 'transfers', 'leaves', 'resignations', 'meta'];
 
 export interface TxApi {
   get<T>(store: StoreName, key: string): Promise<T | undefined>;
@@ -21,7 +21,7 @@ export interface Backend {
 }
 
 const DB_NAME = 'pmuk-staff-tracker';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 function req<T>(r: IDBRequest<T>): Promise<T> {
   return new Promise((res, rej) => {
@@ -47,6 +47,7 @@ function openIdb(): Promise<IDBDatabase> {
       mk('activity', 'id');
       mk('transfers', 'id');
       mk('leaves', 'id');
+      mk('resignations', 'id');
       mk('meta', 'key');
     };
     r.onsuccess = () => res(r.result);
@@ -91,7 +92,7 @@ class IdbBackend implements Backend {
   }
 }
 
-const KEYS: Record<StoreName, string> = { regions: 'id', areas: 'id', offices: 'id', staff: 'id', users: 'id', activity: 'id', transfers: 'id', leaves: 'id', meta: 'key' };
+const KEYS: Record<StoreName, string> = { regions: 'id', areas: 'id', offices: 'id', staff: 'id', users: 'id', activity: 'id', transfers: 'id', leaves: 'id', resignations: 'id', meta: 'key' };
 
 class MemoryBackend implements Backend {
   kind = 'memory' as const;

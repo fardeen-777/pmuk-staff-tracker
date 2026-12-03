@@ -12,6 +12,7 @@ export type Route =
   | { page: 'activity' }
   | { page: 'leave' }
   | { page: 'transfers' }
+  | { page: 'resign' }
   | { page: 'admin'; tab: AdminTab };
 
 // Hash names use only ASCII letters, digits and hyphens.
@@ -26,6 +27,7 @@ export function parseHash(h: string): Route {
   if (s === 'activity') return { page: 'activity' };
   if (s === 'leave') return { page: 'leave' };
   if (s === 'transfers') return { page: 'transfers' };
+  if (s === 'resign') return { page: 'resign' };
   if (s.startsWith('admin')) {
     const tab = s.slice(6) as AdminTab;
     return { page: 'admin', tab: ['users', 'offices', 'designations', 'data'].includes(tab) ? tab : 'users' };
@@ -41,6 +43,7 @@ export function toHash(r: Route): string {
     case 'activity': return 'activity';
     case 'leave': return 'leave';
     case 'transfers': return 'transfers';
+    case 'resign': return 'resign';
     case 'admin': return 'admin-' + r.tab;
   }
 }

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
-import { LeaveDialog, TransferDialog } from '../components/StaffDialogs';
-import { canEditRoster, canRestore, canTransfer } from '../data/scope';
-import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Office, type Program, type Staff } from '../data/types';
+import { LeaveDialog, ResignDecision, ResignDialog, TransferDialog } from '../components/StaffDialogs';
+import { canEditRoster, canRestore, canTransfer, canValidateResignation, signsIn } from '../data/scope';
+import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Office, type Program, type Resignation, type Staff } from '../data/types';
 import { cls, fmtDate, fmtDateTime, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
-import { activeLeaveMap, leaveStatus, leaveText, recentTransferIn, remarksWithLeave } from '../lib/leave';
+import { activeLeaveMap, leaveStatus, leaveText, pendingResignMap, recentTransferIn, remarksWithLeave, resignText } from '../lib/leave';
 import { downloadXlsx, fileStamp, safeName } from '../lib/excel';
 import { S } from '../strings';
 import { DesignationBreakdown } from './DesignationBreakdown';
@@ -41,6 +41,8 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const [removing, setRemoving] = useState<Staff | null>(null);
   const [moving, setMoving] = useState<Staff | null>(null);
   const [onLeave, setOnLeave] = useState<Staff | null>(null);
+  const [resigning, setResigning] = useState<Staff | null>(null);
+  const [deciding, setDeciding] = useState<{ r: Resignation; mode: 'validate' | 'withdraw' } | null>(null);
   const [restoring, setRestoring] = useState<Staff | null>(null);
   const [confirmReview, setConfirmReview] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(openBreakdown);
@@ -57,6 +59,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const removed = all.filter((s) => s.status === 'Removed').sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? ''));
   const transferredOut = model.transfers.filter((t) => t.fromOfficeId === office.id);
   const leaveBy = useMemo(() => activeLeaveMap(model.leaves), [model.leaves]);
+  const resignBy = useMemo(() => pendingResignMap(model.resignations), [model.resignations]);
   const inBy = useMemo(() => recentTransferIn(model.transfers, active), [model.transfers, active]);
   const onLeaveNow = active.filter((s) => { const l = leaveBy.get(s.id); return l && leaveStatus(l) === 'On leave now'; }).length;
 
@@ -95,7 +98,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
           name: 'Roster',
           title: `${model.label(office)} — ${office.type}${area ? `, ${area}` : ''}, ${region}. Exported ${fmtDate(todayYmd())}`,
           headers: ['SL', 'Staff ID', 'Name', 'Designation', 'PME / PMF', 'Remarks', 'Joined'],
-          rows: sorted.map((s, i) => [i + 1, s.staffId, s.name, s.designation, s.program, remarksWithLeave(s, leaveBy.get(s.id)), joinedFromId(s.staffId) ?? '']),
+          rows: sorted.map((s, i) => [i + 1, s.staffId, s.name, s.designation, s.program, remarksWithLeave(s, leaveBy.get(s.id), resignBy.get(s.id)), joinedFromId(s.staffId) ?? '']),
           textCols: [1],
         },
         ...(transferredOut.length
@@ -133,8 +136,15 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const RemarksCell = ({ s }: { s: Staff }) => {
     const l = leaveBy.get(s.id);
     const tin = inBy.get(s.id);
+    const rs = resignBy.get(s.id);
     return (
       <div className="space-y-0.5">
+        {rs && (
+          <div className="text-[13px] font-medium text-danger">
+            {resignText(rs)} <span className="font-normal text-muted">· waiting for HO HRM</span>
+            {canValidateResignation(me) && <button className="link ml-1 text-xs" onClick={() => setDeciding({ r: rs, mode: 'validate' })}>Validate</button>}
+          </div>
+        )}
         {l && (
           <button className={cls('block text-left text-[13px] font-medium', leaveStatus(l) === 'On leave now' ? 'text-warn' : 'text-pme')} onClick={() => setOnLeave(s)}>
             {leaveStatus(l) === 'Upcoming' && 'Upcoming: '}{leaveText(l)} <span className="font-normal">({l.category}, {l.type})</span>
@@ -151,6 +161,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
       {editable && <button className="btn btn-sm" onClick={() => setForm({ mode: 'edit', s })} aria-label={`${S.edit} ${s.name}`}><Icon name="edit" className="h-3.5 w-3.5" />{compact && ` ${S.edit}`}</button>}
       <button className="btn btn-sm" onClick={() => setOnLeave(s)} aria-label={`Leave for ${s.name}`}><Icon name="calendar" className="h-3.5 w-3.5" /> Leave</button>
       {transferable && <button className="btn btn-sm" onClick={() => setMoving(s)} aria-label={`Transfer ${s.name}`}><Icon name="move" className="h-3.5 w-3.5" /> Transfer</button>}
+      {editable && s.id !== me.staffRef && !resignBy.has(s.id) && <button className="btn btn-sm" onClick={() => setResigning(s)} aria-label={`Resign ${s.name}`}><Icon name="logout" className="h-3.5 w-3.5" /> Resign</button>}
       {editable && s.id !== me.staffRef && <button className="btn btn-sm text-danger" onClick={() => setRemoving(s)} aria-label={`${S.remove} ${s.name}`}><Icon name="trash" className="h-3.5 w-3.5" />{compact && ` ${S.remove}`}</button>}
     </div>
   );
@@ -183,7 +194,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
         <div className="mb-3">
           <Notice kind="info">
             {!office.isActive ? 'This office is deactivated. Reactivate it in Admin → Offices to edit.'
-              : me.role === 'HRA' ? 'HR&Admin can transfer staff from this office. Adding, editing, removing and leave are done by the BM, AM or RM.'
+              : me.role === 'HRA' ? 'HR&Admin can transfer staff from this office. Adding, editing, removing, leave and resignations are done by the BM, AM or RM.'
                 : S.readOnlyNotice}
           </Notice>
         </div>
@@ -357,6 +368,8 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
       {removing && <RemoveDialog s={removing} onClose={() => setRemoving(null)} />}
       {moving && <TransferDialog staff={moving} onClose={() => setMoving(null)} />}
       {onLeave && <LeaveDialog staff={onLeave} onClose={() => setOnLeave(null)} />}
+      {resigning && <ResignDialog staff={resigning} onClose={() => setResigning(null)} />}
+      {deciding && <ResignDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
       {restoring && (
         <Modal
           title={`${S.restore} ${restoring.name}?`}
@@ -404,6 +417,9 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
   const [dups, setDups] = useState<{ office: string; name: string; designation: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const idWarn = staffIdWarning(v.staffId);
+  // only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: asked when they are added or become one
+  const loginDesignation = !!v.designation && signsIn(v.designation, office.type);
+  const needsDob = loginDesignation && (!staff || staff.designation !== v.designation);
 
   useEffect(() => {
     const t = setTimeout(() => store.findActiveByStaffId(v.staffId, staff?.id).then(setDups), 250);
@@ -415,7 +431,7 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
     name: !v.name.trim() ? 'Name is required.' : '',
     designation: !v.designation ? 'Choose a designation.' : '',
     program: !v.program ? 'Choose PME, PMF or Common.' : '',
-    dob: !staff && !v.dob ? 'Date of birth is required. It sets the default password.' : '',
+    dob: needsDob && !v.dob ? 'Date of birth is required for this designation.' : '',
   };
   const valid = !Object.values(errs).some(Boolean);
 
@@ -473,10 +489,12 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
           </Field>
         </div>
         <p className="-mt-1 text-xs text-muted">Pick the program here; never write (PME) or (PMF) inside the designation. Common = support staff in neither program.</p>
-        <Field label={staff ? 'Date of birth' : 'Date of birth'} htmlFor="f-dob" error={touched && errs.dob} hint={v.dob ? `${fmtDate(v.dob)}${staff ? '' : ' · if this person is a BM, AM, RM or HR&Admin, their first password is the designation code @ ddmmyy of this date'}` : undefined}>
-          <input id="f-dob" type="date" className="input" max={todayYmd()} value={v.dob} onChange={set('dob')} />
-        </Field>
-        <Field label={`${S.remarks} (optional)`} htmlFor="f-remarks" hint="Leave is recorded with the Leave button, not here.">
+        {loginDesignation && (
+          <Field label="Date of birth" htmlFor="f-dob" error={touched && errs.dob} hint={v.dob ? fmtDate(v.dob) : 'Needed for this designation.'}>
+            <input id="f-dob" type="date" className="input" max={todayYmd()} value={v.dob} onChange={set('dob')} />
+          </Field>
+        )}
+        <Field label={`${S.remarks} (optional)`} htmlFor="f-remarks" hint="Leave and resignations have their own buttons on the roster.">
           <textarea id="f-remarks" className="input min-h-[64px]" value={v.remarks} onChange={set('remarks')} />
         </Field>
       </form>
@@ -508,7 +526,7 @@ function RemoveDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
     >
       <div className="space-y-3">
         <p className="text-sm text-muted">{s.staffId} · {s.designation} · {s.program}. The record moves to the Removed tab and the person's login stops working; nothing is deleted.</p>
-        <Notice kind="info">Moving to another office is a transfer, not a removal. Transfers are made by HR&Admin.</Notice>
+        <Notice kind="info">Resigned? Use the <strong>Resign</strong> button instead; HO HRM validates it. Moving to another office is a transfer, made by HR&Admin.</Notice>
         <Field label={S.removeReason} htmlFor="r-reason" error={touched && !reason ? 'Choose a reason.' : undefined}>
           <select id="r-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)}>
             <option value="">Choose…</option>

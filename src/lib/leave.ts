@@ -1,4 +1,4 @@
-import type { Leave, Staff, Transfer } from '../data/types';
+import type { Leave, Resignation, Staff, Transfer } from '../data/types';
 import { daysSince, fmtDate, todayYmd } from './util';
 
 export type LeaveStatus = 'On leave now' | 'Upcoming' | 'Finished' | 'Cancelled';
@@ -41,9 +41,17 @@ export function recentTransferIn(transfers: Transfer[], staff: Staff[], days = 6
   return m;
 }
 
-/** Remarks as shown and exported: the leave line (if any) and the free-text remarks. */
-export function remarksWithLeave(s: Staff, leave: Leave | undefined): string {
+export const resignText = (r: Pick<Resignation, 'appliedOn'>) => `Resignation applied on ${fmtDate(r.appliedOn)}`;
+
+/** Resignations still waiting for HO HRM, per staff record. */
+export function pendingResignMap(list: Resignation[]): Map<string, Resignation> {
+  return new Map(list.filter((r) => r.status === 'Pending').map((r) => [r.staffRef, r]));
+}
+
+/** Remarks as shown and exported: pending resignation, the leave line (if any) and the free-text remarks. */
+export function remarksWithLeave(s: Staff, leave: Leave | undefined, resign?: Resignation): string {
   const parts: string[] = [];
+  if (resign) parts.push(resignText(resign));
   if (leave) parts.push(`${leaveText(leave)} (${leave.category}, ${leave.type})`);
   if (s.remarks) parts.push(s.remarks);
   return parts.join(' · ');

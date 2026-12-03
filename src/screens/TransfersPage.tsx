@@ -43,7 +43,7 @@ export function TransfersPage() {
 
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
   const offices = [...model.allOfficeById.values()]
-    .filter((o) => (model.me.role === 'Admin' || model.officeById.has(o.id)) && (!f.regionId || o.regionId === f.regionId) && (!f.areaId || o.areaId === f.areaId))
+    .filter((o) => (model.me.role === 'Admin' || model.me.role === 'HO' || model.officeById.has(o.id)) && (!f.regionId || o.regionId === f.regionId) && (!f.areaId || o.areaId === f.areaId))
     .sort((a, z) => model.label(a).localeCompare(model.label(z)));
   const designations = [...new Set(model.transfers.flatMap((t) => [t.fromDesignation, t.toDesignation]))].sort((a, z) => {
     const i = GLOBAL_ORDER.indexOf(a), j = GLOBAL_ORDER.indexOf(z);

@@ -5,9 +5,9 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, Designation, Leave, Office, Region, Role, Settings, Staff, Transfer } from './types';
+import type { Activity, Actor, Area, Designation, Leave, Office, Region, Resignation, Role, Settings, Staff, Transfer } from './types';
 import { StoreError, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
-  type RemoveInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
+  type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
 import { guessAbbr } from './designations';
 import { SUPABASE_KEY, SUPABASE_URL } from '../config';
@@ -33,6 +33,7 @@ interface Loaded {
   staff: Staff[];
   transfers: Transfer[];
   leaves: Leave[];
+  resignations?: Resignation[]; // missing until the database is updated to v2.1
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -208,7 +209,7 @@ function labeller(d: Loaded) {
 
 export async function loadModel(): Promise<Model> {
   const d = await load();
-  const admin = d.me.role === 'Admin';
+  const wide = d.me.role === 'Admin' || d.me.role === 'HO';
   const ids = new Set(d.scopeOfficeIds);
   const offices = d.allOffices.filter((o) => ids.has(o.id));
   const regionIds = new Set(offices.map((o) => o.regionId));
@@ -217,12 +218,13 @@ export async function loadModel(): Promise<Model> {
   const lab = labeller(d);
   return {
     me: d.me,
-    regions: d.regions.filter((r) => admin || regionIds.has(r.id)),
-    areas: d.areas.filter((a) => admin || areaIds.has(a.id)),
+    regions: d.regions.filter((r) => wide || regionIds.has(r.id)),
+    areas: d.areas.filter((a) => wide || areaIds.has(a.id)),
     offices,
     staff: d.staff,
     transfers: d.transfers,
     leaves: d.leaves,
+    resignations: d.resignations ?? [],
     designations: d.designations,
     settings: d.settings,
     unread: d.unread,
@@ -291,6 +293,16 @@ export async function saveLeave(i: LeaveInput): Promise<void> {
 }
 export async function closeLeave(id: string, how: { endOn: string } | 'cancel'): Promise<void> {
   await act('api_close_leave', { p_id: id, p_end_on: how === 'cancel' ? null : how.endOn });
+}
+
+export async function applyResignation(i: ResignInput): Promise<void> {
+  await act('api_apply_resignation', { p_input: i });
+}
+export async function validateResignation(id: string, effectiveOn: string): Promise<void> {
+  await act('api_validate_resignation', { p_id: id, p_effective_on: effectiveOn || null });
+}
+export async function withdrawResignation(id: string, note: string): Promise<void> {
+  await act('api_withdraw_resignation', { p_id: id, p_note: note });
 }
 
 // ---------------------------------------------------------------- admin

@@ -6,7 +6,7 @@
 // ============================================================================
 
 import type {
-  Activity, ActionType, Actor, Area, Change, Designation, Leave, LeaveCategory, LeaveType, Office, Program, Region, Role,
+  Activity, ActionType, Actor, Area, Change, Designation, Leave, LeaveCategory, LeaveType, Office, Program, Region, Resignation, Role,
   Settings, Staff, Transfer, User,
 } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
@@ -14,13 +14,13 @@ import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } fro
 import { buildDemoSeed } from './seed';
 import { defaultDesignations, guessAbbr } from './designations';
 import {
-  actorFor, buildStaffUsers, canEditRoster, canRestore, canTransfer, canViewOffice, defaultPassword, isAdmin, roleForStaff,
-  type PasswordSource,
+  actorFor, buildStaffUsers, canEditRoster, canOpenOffices, canRestore, canTransfer, canViewOffice, defaultPassword, isAdmin, isHeadOffice,
+  roleForStaff, signsIn, type PasswordSource,
 } from './scope';
 import { areaKey, fmtDate, normText, nowIso, officeKey, todayYmd, uuid } from '../lib/util';
 import type { ImportPlan } from './importer';
 
-const SCHEMA = 2;
+const SCHEMA = 3;
 const SESSION_KEY = 'pmuk.session';
 const PING_KEY = 'pmuk.ping';
 const DEFAULT_SETTINGS: Settings = { staleDays: 30, forcePasswordChange: false };
@@ -42,6 +42,7 @@ interface Snapshot {
   activity: Activity[];
   transfers: Transfer[];
   leaves: Leave[];
+  resignations: Resignation[];
   designations: Designation[];
   settings: Settings;
   staffById: Map<string, Staff>;
@@ -126,17 +127,18 @@ async function snap(): Promise<Snapshot> {
   await ready();
   if (cache) return cache;
   const b = backend!;
-  const [regions, areas, offices, staff, users, activity, transfers, leaves, meta] = await Promise.all([
+  const [regions, areas, offices, staff, users, activity, transfers, leaves, resignations, meta] = await Promise.all([
     b.getAll<Region>('regions'), b.getAll<Area>('areas'), b.getAll<Office>('offices'), b.getAll<Staff>('staff'),
     b.getAll<User>('users'), b.getAll<Activity>('activity'), b.getAll<Transfer>('transfers'), b.getAll<Leave>('leaves'),
-    b.getAll<{ key: string; value: unknown }>('meta'),
+    b.getAll<Resignation>('resignations'), b.getAll<{ key: string; value: unknown }>('meta'),
   ]);
+  resignations.sort((a, z) => z.appliedOn.localeCompare(a.appliedOn) || z.createdAt.localeCompare(a.createdAt));
   activity.sort((a, z) => (a.timestamp < z.timestamp ? 1 : -1));
   transfers.sort((a, z) => z.effectiveDate.localeCompare(a.effectiveDate) || z.createdAt.localeCompare(a.createdAt));
   leaves.sort((a, z) => z.from.localeCompare(a.from));
   const designations = ((meta.find((m) => m.key === 'designations')?.value as Designation[]) ?? defaultDesignations()).map((d) => ({ ...d, abbr: d.abbr || guessAbbr(d.name) }));
   cache = {
-    regions, areas, offices, staff, users, activity, transfers, leaves, designations,
+    regions, areas, offices, staff, users, activity, transfers, leaves, resignations, designations,
     settings: { ...DEFAULT_SETTINGS, ...((meta.find((m) => m.key === 'settings')?.value as Settings) ?? {}) },
     staffById: new Map(staff.map((x) => [x.id, x])),
     officeById: new Map(offices.map((x) => [x.id, x])),
@@ -207,11 +209,11 @@ async function write(stores: StoreName[], fn: (t: TxApi) => Promise<string[]>): 
 }
 
 // ---------------------------------------------------------------- auth / session
-const ROLE_SHORT: Record<Role, string> = { Admin: 'Admin', RM: 'RM', AM: 'AM', BM: 'BM', HRA: 'HR&Admin', Staff: 'Staff' };
+const ROLE_SHORT: Record<Role, string> = { Admin: 'Admin', HO: 'HO', RM: 'RM', AM: 'AM', BM: 'BM', HRA: 'HR&Admin', Staff: 'Staff' };
 const actorLabel = (a: Actor) => `${a.fullName} (${ROLE_SHORT[a.role]})`;
 
 function actorOfficeLabel(a: Actor, s: Snapshot): string {
-  if (a.role === 'Admin') return 'Head Office';
+  if (a.role === 'Admin' || a.role === 'HO') return 'Head Office';
   if (a.officeId) return label(s, s.officeById.get(a.officeId)) || 'Office';
   if (a.areaId) return s.areas.find((x) => x.id === a.areaId)?.name ?? 'Area';
   if (a.regionId) return s.regions.find((r) => r.id === a.regionId)?.name ?? 'Region';
@@ -229,7 +231,7 @@ export async function login(username: string, password: string, remember: boolea
       : 'This Staff ID has no login. Check the number (with the leading zero), or ask HO HRM.');
   }
   // spaces copied from Excel around the password are ignored
-  if (u.password !== password && u.password !== password.trim()) return fail('Wrong password. The first password is the designation code @ date of birth as ddmmyy, e.g. bm@011294.');
+  if (u.password !== password && u.password !== password.trim()) return fail('Wrong password. Forgot it? Ask HO HRM to reset it.');
   if (!u.isActive) return fail('This login is deactivated. Contact HO HRM.');
   const a = actorFor(u, s.staffById, s.officeById);
   if (!a) {
@@ -273,9 +275,12 @@ export async function changePassword(current: string, next: string): Promise<voi
   next = next.trim();
   if (next.length < 6) fail('The new password needs at least 6 characters.');
   if (next === current) fail('Choose a password different from the current one.');
-  await write(['users'], async (t) => {
-    t.put('users', { ...u, password: next, passwordIsDefault: false });
-    return [];
+  await write(['users', 'activity'], async (t) => {
+    t.put('users', { ...u, password: next, passwordIsDefault: false, passwordChangedAt: nowIso() });
+    // the Admin is told, so the login list can be kept up to date (the Admin's own change is not a notification)
+    const x = buildActivity(a, s, { action: 'PASSWORD', note: `${u.username} changed their password` });
+    t.put('activity', x);
+    return [x.id];
   });
 }
 
@@ -306,6 +311,7 @@ export interface Model {
   staff: Staff[]; // active + removed, currently in those offices (Staff: only themselves)
   transfers: Transfer[]; // from or to an office in scope
   leaves: Leave[]; // of people in scope, or recorded at an office in scope
+  resignations: Resignation[]; // of people in scope, or applied at an office in scope
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -321,6 +327,7 @@ export interface Model {
 export async function loadModel(): Promise<Model> {
   const { a, s } = await who();
   const admin = isAdmin(a);
+  const wide = isHeadOffice(a);
   let offices: Office[];
   let staff: Staff[];
   if (a.role === 'Staff') {
@@ -334,17 +341,18 @@ export async function loadModel(): Promise<Model> {
   }
   const officeIds = new Set(offices.map((o) => o.id));
   const staffIds = new Set(staff.map((x) => x.id));
-  const inScope = (officeId: string) => a.role !== 'Staff' && (officeIds.has(officeId) || (admin && s.officeById.has(officeId)));
+  const inScope = (officeId: string) => a.role !== 'Staff' && (officeIds.has(officeId) || (wide && s.officeById.has(officeId)));
   const regionIds = new Set(offices.map((o) => o.regionId));
   const areaIds = new Set(offices.map((o) => o.areaId).filter(Boolean) as string[]);
   return {
     me: a,
-    regions: s.regions.filter((r) => admin || regionIds.has(r.id)).sort((x, z) => x.name.localeCompare(z.name)),
-    areas: s.areas.filter((x) => admin || areaIds.has(x.id)).sort((x, z) => x.name.localeCompare(z.name)),
+    regions: s.regions.filter((r) => wide || regionIds.has(r.id)).sort((x, z) => x.name.localeCompare(z.name)),
+    areas: s.areas.filter((x) => wide || areaIds.has(x.id)).sort((x, z) => x.name.localeCompare(z.name)),
     offices,
     staff,
     transfers: s.transfers.filter((t) => staffIds.has(t.staffRef) || inScope(t.fromOfficeId) || inScope(t.toOfficeId)),
     leaves: s.leaves.filter((l) => staffIds.has(l.staffRef) || inScope(l.officeId)),
+    resignations: s.resignations.filter((r) => staffIds.has(r.staffRef) || inScope(r.officeId)),
     designations: s.designations,
     settings: s.settings,
     unread: admin ? s.activity.filter((x) => !x.readByAdmin).length : 0,
@@ -521,7 +529,9 @@ function validate(s: Snapshot, o: Office, i: StaffInput, existing?: Staff): Staf
   if (!v.name) fail('Name is required.');
   if (!v.designation) fail('Designation is required.');
   if (!v.program) fail('PME / PMF is required.');
-  if (!existing && !v.dob) fail('Date of birth is required. It sets the default password.');
+  // only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
+  if (!v.dob && signsIn(v.designation, o.type) && (!existing || existing.designation !== v.designation))
+    fail('Date of birth is required for a Branch Manager, Area Manager, Regional Manager or HR&Admin.');
   if (v.dob && (v.dob < '1940-01-01' || v.dob > todayYmd())) fail('Check the date of birth.');
   const keepsOld = existing && existing.designation === v.designation;
   if (!keepsOld && !allowedDesignations(s, o).includes(v.designation)) fail(`"${v.designation}" is not on the ${o.type} designation list.`);
@@ -603,6 +613,7 @@ export interface RemoveInput {
 export async function removeStaff(ref: string, r: RemoveInput): Promise<void> {
   const { a, s } = await who();
   if (!r.reason) fail('Choose a reason.');
+  if (r.reason === 'Resigned') fail('Use the Resign button for resignations. HO HRM validates them.');
   if (r.reason === 'Other' && !r.note.trim()) fail('Write a note for "Other".');
   if (!r.effectiveDate) fail('Choose the effective date.');
   await write(['offices', 'staff', 'activity'], async (t) => {
@@ -790,6 +801,86 @@ export async function closeLeave(id: string, how: { endOn: string } | 'cancel'):
   });
 }
 
+// ---------------------------------------------------------------- resignations
+export interface ResignInput {
+  staffRef: string;
+  reason: string;
+  appliedOn: string; // yyyy-mm-dd
+}
+
+export const resignText = (r: Pick<Resignation, 'appliedOn'>) => `Resignation applied on ${fmtDate(r.appliedOn)}`;
+
+/** BM, AM, RM, HO User or Admin records a resignation application. The person stays on the roster until validated. */
+export async function applyResignation(i: ResignInput): Promise<void> {
+  const { a, s } = await who();
+  const reason = i.reason.trim();
+  if (!reason) fail('Write the reason for the resignation.');
+  if (!i.appliedOn) fail('Choose the application date.');
+  if (i.appliedOn > todayYmd()) fail('The application date cannot be in the future.');
+  await write(['offices', 'staff', 'resignations', 'activity'], async (t) => {
+    const st = (await t.get<Staff>('staff', i.staffRef)) ?? fail('Staff record not found.');
+    if (st.status !== 'Active') fail('This person is not on the active roster.');
+    const o = await editableOffice(t, st.officeId, a);
+    if ((await t.getAll<Resignation>('resignations')).some((r) => r.staffRef === st.id && r.status === 'Pending'))
+      fail('A resignation for this person is already waiting for HO HRM.');
+    const rec: Resignation = {
+      id: uuid(), staffRef: st.id, staffId: st.staffId, name: st.name, designation: st.designation, program: st.program,
+      officeId: o.id, officeName: label(s, o), areaId: o.areaId, regionId: o.regionId,
+      reason, appliedOn: i.appliedOn, status: 'Pending', effectiveOn: null, decidedBy: null, decidedAt: null, decisionNote: '',
+      createdAt: nowIso(), createdBy: actorLabel(a),
+    };
+    t.put('resignations', rec);
+    t.put('offices', stamp(o, a));
+    const x = buildActivity(a, s, { action: 'RESIGN', office: o, staff: st, linkId: rec.id, note: `${resignText(rec)} · ${reason}. Waiting for HO HRM to validate.` });
+    t.put('activity', x);
+    return [x.id];
+  });
+}
+
+/** Admin: accept the resignation. The person leaves the roster (Removed, reason Resigned) from the effective date. */
+export async function validateResignation(id: string, effectiveOn: string): Promise<void> {
+  const { a, s } = await requireAdmin();
+  if (!effectiveOn) fail('Choose the date the person leaves (last working day).');
+  await write(['offices', 'staff', 'resignations', 'activity'], async (t) => {
+    const r = (await t.get<Resignation>('resignations', id)) ?? fail('Resignation not found.');
+    if (r.status !== 'Pending') fail(`This resignation is already ${r.status.toLowerCase()}.`);
+    if (effectiveOn < r.appliedOn) fail('The leaving date cannot be before the application date.');
+    const st = (await t.get<Staff>('staff', r.staffRef)) ?? fail('Staff record not found.');
+    const o = (await t.get<Office>('offices', st.officeId)) ?? fail('Office not found.');
+    const now = nowIso();
+    if (st.status === 'Active') {
+      t.put('staff', {
+        ...st, status: 'Removed', removedReason: 'Resigned', removedNote: r.reason, removedOn: effectiveOn,
+        removedBy: actorLabel(a), updatedAt: now, updatedBy: actorLabel(a),
+      } satisfies Staff);
+      t.put('offices', stamp(o, a));
+    }
+    t.put('resignations', { ...r, status: 'Validated', effectiveOn, decidedBy: actorLabel(a), decidedAt: now } satisfies Resignation);
+    const x = buildActivity(a, s, {
+      action: 'RESIGN', office: o, staff: st, linkId: r.id,
+      note: `Resignation validated: leaves the roster from ${fmtDate(effectiveOn)} (applied ${fmtDate(r.appliedOn)}). Login stopped.`,
+    });
+    t.put('activity', x);
+    return [x.id];
+  });
+}
+
+/** Withdraw an application that is still waiting (the person stays). Admin, HO User or the office's manager. */
+export async function withdrawResignation(id: string, note: string): Promise<void> {
+  const { a, s } = await who();
+  await write(['offices', 'staff', 'resignations', 'activity'], async (t) => {
+    const r = (await t.get<Resignation>('resignations', id)) ?? fail('Resignation not found.');
+    if (r.status !== 'Pending') fail(`This resignation is already ${r.status.toLowerCase()}.`);
+    const st = (await t.get<Staff>('staff', r.staffRef)) ?? fail('Staff record not found.');
+    const o = await editableOffice(t, st.officeId, a);
+    t.put('resignations', { ...r, status: 'Withdrawn', decidedBy: actorLabel(a), decidedAt: nowIso(), decisionNote: note.trim() } satisfies Resignation);
+    t.put('offices', stamp(o, a));
+    const x = buildActivity(a, s, { action: 'RESIGN', office: o, staff: st, linkId: r.id, note: `Resignation withdrawn (applied ${fmtDate(r.appliedOn)})${note.trim() ? ` · ${note.trim()}` : ''}` });
+    t.put('activity', x);
+    return [x.id];
+  });
+}
+
 // ---------------------------------------------------------------- admin: users
 const requireAdmin = async () => {
   const w = await who();
@@ -798,7 +889,8 @@ const requireAdmin = async () => {
 };
 
 export interface UserRow {
-  user: User;
+  user: User; // user.password: the current password (Admin only), '' when it is not known
+  passwordChangedAt: string | null; // when the person last chose their own password
   staff: Staff | null;
   office: Office | null;
   role: Role | null; // effective role, null when the login can't be used
@@ -816,13 +908,13 @@ export async function listUsers(): Promise<UserRow[]> {
     const derived = st && o ? roleForStaff(st.designation, o.type) : null;
     const role = act?.role ?? u.role ?? derived;
     const scope =
-      role === 'Admin' ? 'Everything'
+      role === 'Admin' ? 'Everything' : role === 'HO' ? 'All offices'
         : st && o ? (role === 'RM' || role === 'HRA' ? s.regions.find((r) => r.id === o.regionId)?.name ?? ''
           : role === 'AM' ? s.areas.find((x) => x.id === o.areaId)?.name ?? '' : label(s, o))
           : role === 'HRA' && !u.regionId ? 'All Regions'
             : u.officeId ? label(s, s.officeById.get(u.officeId)) : u.areaId ? s.areas.find((x) => x.id === u.areaId)?.name ?? '' : s.regions.find((r) => r.id === u.regionId)?.name ?? '';
     return {
-      user: u, staff: st, office: o, role, derivedRole: derived, scope,
+      user: u, passwordChangedAt: u.passwordChangedAt ?? null, staff: st, office: o, role, derivedRole: derived, scope,
       status: (!u.isActive ? 'Deactivated' : st && st.status !== 'Active' ? 'Staff removed' : 'Active') as UserRow['status'],
     };
   }).sort((x, z) => (x.staff ? 1 : 0) - (z.staff ? 1 : 0) || x.user.username.localeCompare(z.user.username));
@@ -857,6 +949,7 @@ export async function saveManualUser(i: ManualUserInput): Promise<void> {
     const o = s.offices.find((x) => x.id === i.officeId && x.type === 'Branch') ?? fail('Choose the Branch.');
     officeId = o.id; areaId = o.areaId; regionId = o.regionId;
   } else if (i.role === 'Staff') fail('Staff logins are created from the roster.');
+  // Admin and HO: no scope (everything)
   const prev = i.id ? s.users.find((u) => u.id === i.id) : undefined;
   if (prev?.staffRef) fail('This is a staff login; change the person on the roster instead.');
   if (!prev && !i.password) fail('Set a password for the new user.');
@@ -865,6 +958,7 @@ export async function saveManualUser(i: ManualUserInput): Promise<void> {
   const next: User = {
     id: prev?.id ?? 'u-' + uuid(), username, fullName: normText(i.fullName), role: i.role, regionId, areaId, officeId,
     isActive: i.isActive, staffRef: null, password: i.password || prev?.password || '', passwordIsDefault: false,
+    passwordChangedAt: i.password ? null : prev?.passwordChangedAt ?? null,
   };
   await write(['users', 'activity'], async (t) => {
     t.put('users', next);
@@ -895,11 +989,13 @@ export async function updateLogin(userId: string, change: { isActive?: boolean; 
       if (!st) fail('Only staff logins have a default password. Type a new one instead.');
       next.password = defaultPassword(st!, s.designations).password;
       next.passwordIsDefault = true;
+      next.passwordChangedAt = null;
       shown = next.password;
     } else {
       if (change.password.length < 6) fail('Password: at least 6 characters.');
       next.password = change.password;
       next.passwordIsDefault = false;
+      next.passwordChangedAt = null;
     }
     changes.push({ field: 'Password', from: '', to: change.password === null ? 'reset to default' : 'reset' });
   }
@@ -929,18 +1025,28 @@ export interface LoginListRow {
   area: string;
   region: string;
   role: Role;
-  password: string;
+  password: string; // the current password
   passwordSource: PasswordSource | 'Changed by the user' | 'Set by Admin';
+  passwordChangedAt: string | null;
   note: string;
 }
 
-/** Staff logins for the login list export. Passwords are shown only while they are still the default. */
+/** Every login that can be used, with its current password, for the Admin's login list. HO logins come first. */
 export async function loginList(): Promise<LoginListRow[]> {
   const { s } = await requireAdmin();
   const dupIds = new Set<string>();
   const seen = new Set<string>();
   s.staff.filter((x) => x.status === 'Active').forEach((x) => (seen.has(x.staffId) ? dupIds.add(x.staffId) : seen.add(x.staffId)));
   const rows: LoginListRow[] = [];
+  for (const u of s.users) {
+    if (!u.staffRef && u.role && u.isActive) {
+      rows.push({
+        username: u.username, name: u.fullName, designation: '', program: '', office: 'Head Office', officeType: 'Head Office', area: '', region: '',
+        role: u.role, password: u.password, passwordSource: u.passwordChangedAt ? 'Changed by the user' : 'Set by Admin',
+        passwordChangedAt: u.passwordChangedAt ?? null, note: '',
+      });
+    }
+  }
   for (const u of s.users) {
     const st = u.staffRef ? s.staffById.get(u.staffRef) : null;
     if (!st || st.status !== 'Active' || !u.isActive) continue;
@@ -951,8 +1057,9 @@ export async function loginList(): Promise<LoginListRow[]> {
       username: u.username, name: st.name, designation: st.designation, program: st.program, office: label(s, o), officeType: o.type,
       area: o.areaId ? s.areas.find((x) => x.id === o.areaId)?.name ?? '' : '', region: s.regions.find((r) => r.id === o.regionId)?.name ?? '',
       role: u.role ?? roleForStaff(st.designation, o.type),
-      password: u.passwordIsDefault ? u.password : '',
-      passwordSource: u.passwordIsDefault ? def.source : 'Changed by the user',
+      password: u.password,
+      passwordSource: u.passwordIsDefault ? def.source : u.passwordChangedAt ? 'Changed by the user' : 'Set by Admin',
+      passwordChangedAt: u.passwordChangedAt ?? null,
       note: dupIds.has(st.staffId) ? `Staff ID ${st.staffId} is used by two people; this login is ${u.username}` : '',
     });
   }
@@ -960,8 +1067,10 @@ export async function loginList(): Promise<LoginListRow[]> {
 }
 
 // ---------------------------------------------------------------- admin: offices
-async function officeAdmin(note: string, office: Office | null, changes: Change[], mutate: (t: TxApi) => Promise<void>) {
-  const { a, s } = await requireAdmin();
+async function officeAdmin(note: string, office: Office | null, changes: Change[], mutate: (t: TxApi) => Promise<void>, opening = false) {
+  // HO Users may open new Areas and branches; everything else here is the Admin's
+  const { a, s } = opening ? await who() : await requireAdmin();
+  if (opening && !canOpenOffices(a)) fail('Only HO HRM and HO Users can open offices.');
   await write(['regions', 'areas', 'offices', 'users', 'activity'], async (t) => {
     await mutate(t);
     const x = buildActivity(a, s, { action: 'OFFICE_ADMIN', office, changes, note });
@@ -985,7 +1094,7 @@ export async function addArea(regionId: string, name: string): Promise<void> {
   await officeAdmin(`Added ${n} and its Area Office to ${r.name}`, ao, [], async (t) => {
     t.put('areas', { id, name: n, regionId: r.id });
     t.put('offices', ao);
-  });
+  }, true);
 }
 
 export async function addBranch(areaId: string, name: string): Promise<void> {
@@ -1000,7 +1109,7 @@ export async function addBranch(areaId: string, name: string): Promise<void> {
     id, name: n, type: 'Branch', regionId: ar.regionId, areaId: ar.id,
     lastUpdatedOn: null, lastUpdatedBy: null, lastReviewedOn: null, lastReviewedBy: null, isActive: true,
   };
-  await officeAdmin(`Added ${n} to ${ar.name}`, o, [], async (t) => t.put('offices', o));
+  await officeAdmin(`Added ${n} to ${ar.name}`, o, [], async (t) => t.put('offices', o), true);
 }
 
 export async function renameOffice(officeId: string, name: string): Promise<void> {
@@ -1130,9 +1239,9 @@ export async function commitImport(plan: ImportPlan, mode: 'replace' | 'merge', 
   const logins = buildStaffUsers(newStaff, designations, new Set(keptUsers.map((u) => u.username.toLowerCase())));
   const existingOffices = new Map(s.offices.map((o) => [o.id, o]));
 
-  await write(['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'activity', 'meta'], async (t) => {
+  await write(['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'resignations', 'activity', 'meta'], async (t) => {
     if (mode === 'replace') {
-      (['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves'] as StoreName[]).forEach((n) => t.clear(n));
+      (['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'resignations'] as StoreName[]).forEach((n) => t.clear(n));
       keptUsers.forEach((u) => t.put('users', u));
     }
     plan.regions.forEach((r) => t.put('regions', r));
@@ -1207,6 +1316,8 @@ export async function demoLogins(): Promise<{ role: string; username: string; pa
   const out: { role: string; username: string; password: string; who: string }[] = [];
   const admin = s.users.find((u) => u.username === 'admin' && u.password === 'Admin@2026');
   if (admin) out.push({ role: 'Admin', username: 'admin', password: 'Admin@2026', who: 'HO HRM' });
+  const ho = s.users.find((u) => u.role === 'HO' && !u.staffRef && u.isActive && u.username === 'lamisha');
+  if (ho) out.push({ role: 'HO User', username: ho.username, password: ho.password, who: `${ho.fullName}, Head Office` });
   for (const p of pick) {
     const st = s.staff.find((x) => x.status === 'Active' && x.staffId.startsWith('09') && p.match(x, s.officeById.get(x.officeId)!));
     const u = st && s.users.find((x) => x.staffRef === st.id && x.passwordIsDefault && x.isActive);

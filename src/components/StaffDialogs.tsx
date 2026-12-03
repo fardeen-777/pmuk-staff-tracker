@@ -3,9 +3,9 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Modal, Notice, ProgramChip } from './ui';
 import { canEditRoster, canTransfer } from '../data/scope';
-import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, type Leave, type LeaveCategory, type LeaveType, type Office, type Staff } from '../data/types';
+import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, type Leave, type LeaveCategory, type LeaveType, type Office, type Resignation, type Staff } from '../data/types';
 import { cls, fmtDate, todayYmd } from '../lib/util';
-import { leaveDays, leaveStatus, leaveText } from '../lib/leave';
+import { leaveDays, leaveStatus, leaveText, resignText } from '../lib/leave';
 import { sortOffices } from '../lib/stats';
 
 // ------------------------------------------------------------------ office picker (type to narrow, grouped by Region)
@@ -277,6 +277,108 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
             </div>
             <Field label="Note (optional)" htmlFor="tr-note">
               <input id="tr-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. On promotion, on request" />
+            </Field>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ resignation
+const RESIGN_CHIP: Record<Resignation['status'], string> = {
+  Pending: 'bg-warn-soft text-warn',
+  Validated: 'bg-danger-soft text-danger',
+  Withdrawn: 'bg-sunken text-muted',
+};
+export function ResignStatusChip({ r }: { r: Resignation }) {
+  return <span className={cls('chip whitespace-nowrap', RESIGN_CHIP[r.status])}>{r.status === 'Pending' ? 'Waiting for HO' : r.status}</span>;
+}
+
+/** Record a resignation application. The person stays on the roster until HO HRM validates it. */
+export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const [reason, setReason] = useState('');
+  const [appliedOn, setApplied] = useState(todayYmd());
+  const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const err = !reason.trim() ? 'Write the reason.' : !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.' : '';
+  const go = async () => {
+    setTouched(true);
+    if (err) return;
+    setBusy(true);
+    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn }), `Resignation recorded for ${staff.name}. HO HRM will validate it.`);
+    setBusy(false);
+    if (ok) onClose();
+  };
+  return (
+    <Modal
+      title={`Resignation — ${staff.name}`}
+      onClose={onClose}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-danger" disabled={busy} onClick={go}>Record resignation</button>
+      </>}
+    >
+      <div className="space-y-3">
+        <p className="text-sm text-muted">
+          <span className="font-mono">{staff.staffId}</span> · {staff.designation} · <ProgramChip p={staff.program} /> · {model.label(staff.officeId)}
+        </p>
+        <Notice kind="info">{staff.name} stays on this roster until HO HRM validates the resignation. Until then the remarks show “{resignText({ appliedOn: appliedOn || todayYmd() })}”.</Notice>
+        <Field label="Reason" htmlFor="rs-reason" error={touched && !reason.trim() ? 'Write the reason.' : undefined}>
+          <textarea id="rs-reason" className="input min-h-[72px]" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Personal reasons, higher studies, new job" />
+        </Field>
+        <Field label="Application date" htmlFor="rs-date" error={touched && err && reason.trim() ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
+          <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+/** Admin: validate (the person leaves the roster) or withdraw. Editors of the office can withdraw. */
+export function ResignDecision({ r, mode, onClose }: { r: Resignation; mode: 'validate' | 'withdraw'; onClose: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const [date, setDate] = useState(todayYmd() < r.appliedOn ? r.appliedOn : todayYmd());
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const staff = model.staff.find((s) => s.id === r.staffRef);
+  const go = async () => {
+    setBusy(true);
+    const ok = mode === 'validate'
+      ? await act(() => store.validateResignation(r.id, date), `${r.name} validated. Removed from ${staff ? model.label(staff.officeId) : r.officeName} as Resigned.`)
+      : await act(() => store.withdrawResignation(r.id, note), `Resignation of ${r.name} withdrawn. They stay on the roster.`);
+    setBusy(false);
+    if (ok) onClose();
+  };
+  return (
+    <Modal
+      title={mode === 'validate' ? `Validate resignation — ${r.name}` : `Withdraw resignation — ${r.name}`}
+      onClose={onClose}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className={cls('btn', mode === 'validate' ? 'btn-danger' : 'btn-primary')} disabled={busy || (mode === 'validate' && !date)} onClick={go}>
+          {mode === 'validate' ? 'Validate and remove' : 'Withdraw'}
+        </button>
+      </>}
+    >
+      <div className="space-y-3 text-sm">
+        <p className="text-muted"><span className="font-mono">{r.staffId}</span> · {r.designation} · {staff ? model.label(staff.officeId) : r.officeName}</p>
+        <p>{resignText(r)} · <span className="text-muted">{r.reason}</span> · recorded by {r.createdBy}</p>
+        {mode === 'validate' ? (
+          <>
+            <p>{r.name} leaves the roster from the date below: the record moves to the office's Removed tab (reason Resigned) and stays on the Resign list.</p>
+            <Field label="Leaves from (last working day)" htmlFor="rd-date" hint={date ? fmtDate(date) : undefined}>
+              <input id="rd-date" type="date" className="input" min={r.appliedOn} value={date} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+          </>
+        ) : (
+          <>
+            <p>{r.name} stays on the roster. The application stays on the Resign list as Withdrawn.</p>
+            <Field label="Note (optional)" htmlFor="rd-note">
+              <input id="rd-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Changed their mind" />
             </Field>
           </>
         )}

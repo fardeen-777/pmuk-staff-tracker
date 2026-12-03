@@ -9,13 +9,13 @@ import * as L from './store.local';
 import * as R from './store.remote';
 import { REMOTE } from '../config';
 
-export { StoreError, leaveText } from './store.local';
+export { StoreError, leaveText, resignText } from './store.local';
 export type {
-  ActivityFilter, ImportResult, LeaveInput, LoginListRow, ManualUserInput, Model, RemoveInput, SearchResult, StaffInput,
+  ActivityFilter, ImportResult, LeaveInput, LoginListRow, ManualUserInput, Model, RemoveInput, ResignInput, SearchResult, StaffInput,
   StoreEvent, TransferInput, UserRow,
 } from './store.local';
 
-type Api = Omit<typeof L, 'StoreError' | 'leaveText'>;
+type Api = Omit<typeof L, 'StoreError' | 'leaveText' | 'resignText'>;
 // The remote side must offer every function the local side has, with compatible types.
 const impl: Api = REMOTE ? (R as unknown as Api) : L;
 const _typeCheck: { [K in keyof Api]: unknown } = R; // compile error here = store.remote.ts is missing a function
@@ -46,6 +46,9 @@ export const markReviewed = fwd('markReviewed');
 export const transferStaff = fwd('transferStaff');
 export const saveLeave = fwd('saveLeave');
 export const closeLeave = fwd('closeLeave');
+export const applyResignation = fwd('applyResignation');
+export const validateResignation = fwd('validateResignation');
+export const withdrawResignation = fwd('withdrawResignation');
 export const listUsers = fwd('listUsers');
 export const saveManualUser = fwd('saveManualUser');
 export const updateLogin = fwd('updateLogin');

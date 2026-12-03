@@ -17,7 +17,7 @@ export function Home() {
       return <p className="text-muted">Your account is not linked to an active branch. Ask HO HRM to check your user settings.</p>;
     return <OfficePage officeId={model.me.officeId} />;
   }
-  if (model.me.role === 'Admin') return <AdminHome />;
+  if (model.me.role === 'Admin' || model.me.role === 'HO') return <AdminHome />;
   return <ManagerHome />;
 }
 
@@ -119,10 +119,12 @@ function ManagerHome() {
 function AdminHome() {
   const { model, nav, setSummaryFilter, version } = useApp();
   const act = useAction();
+  const admin = model.me.role === 'Admin';
   const [feed, setFeed] = useState<Activity[]>([]);
   useEffect(() => {
-    store.listActivity({ limit: 15 }).then(setFeed);
-  }, [version]);
+    if (admin) store.listActivity({ limit: 15 }).then(setFeed);
+  }, [version, admin]);
+  const pendingResign = model.resignations.filter((r) => r.status === 'Pending').length;
   const counts = useMemo(() => countsByOffice(model), [model]);
   const offices = activeOffices(model);
   const t = sum(offices.map((o) => counts.get(o.id)!));
@@ -143,7 +145,7 @@ function AdminHome() {
 
   return (
     <>
-      <PageHead eyebrow="HO HRM · Admin" title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
+      <PageHead eyebrow={admin ? 'HO HRM · Admin' : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
       <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
         <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
@@ -153,8 +155,14 @@ function AdminHome() {
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
-        <section className="panel min-w-0">
+      {pendingResign > 0 && (
+        <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-danger/40 px-3 py-2 text-left text-sm hover:border-danger" onClick={() => nav({ page: 'resign' })}>
+          <span><strong className="text-danger">{pendingResign} resignation{pendingResign === 1 ? '' : 's'}</strong> waiting for HO HRM{admin ? ' to validate' : ''}.</span>
+          <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />
+        </button>
+      )}
+      <div className={cls('grid gap-4', admin && 'lg:grid-cols-[1.35fr_1fr]')}>
+        {admin && <section className="panel min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
             <h2 className="font-display font-semibold">Latest changes {model.unread > 0 && <span className="chip ml-1 bg-danger text-white">{model.unread} unread</span>}</h2>
             <div className="flex gap-2">
@@ -170,9 +178,9 @@ function AdminHome() {
               </div>
             ))}
           </div>
-        </section>
+        </section>}
 
-        <div className="flex min-w-0 flex-col gap-4">
+        <div className={cls('min-w-0 gap-4', admin ? 'flex flex-col' : 'grid lg:grid-cols-[1.35fr_1fr]')}>
           <section className="panel">
             <div className="border-b border-line px-3 py-2"><h2 className="font-display font-semibold">Regions</h2></div>
             <div className="tbl-wrap max-h-[440px]">
@@ -198,14 +206,24 @@ function AdminHome() {
           <section className="panel p-3">
             <h2 className="mb-2 font-display font-semibold">Quick links</h2>
             <div className="grid grid-cols-2 gap-2">
-              {[
+              {(admin ? [
                 ['Region Summary', () => nav({ page: 'summary', tab: 'region' })],
                 ['Designation Summary', () => nav({ page: 'summary', tab: 'designation' })],
                 ['Offices not updated', () => openOfficeSummary(true)],
+                ['Resignations', () => nav({ page: 'resign' })],
                 ['Import Excel', () => nav({ page: 'admin', tab: 'data' })],
                 ['Users', () => nav({ page: 'admin', tab: 'users' })],
                 ['Offices', () => nav({ page: 'admin', tab: 'offices' })],
-              ].map(([l, f]) => (
+              ] : [
+                ['Region Summary', () => nav({ page: 'summary', tab: 'region' })],
+                ['Office Summary', () => nav({ page: 'summary', tab: 'office' })],
+                ['Designation Summary', () => nav({ page: 'summary', tab: 'designation' })],
+                ['Offices not updated', () => openOfficeSummary(true)],
+                ['Leave', () => nav({ page: 'leave' })],
+                ['Transfers', () => nav({ page: 'transfers' })],
+                ['Resignations', () => nav({ page: 'resign' })],
+                ['Open an office', () => nav({ page: 'admin', tab: 'offices' })],
+              ]).map(([l, f]) => (
                 <button key={l as string} className="btn justify-between" onClick={f as () => void}>
                   {l as string} <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />
                 </button>

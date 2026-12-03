@@ -13,7 +13,14 @@ import { downloadXlsx, fileStamp, saveFile } from '../lib/excel';
 import { activeLeaveMap, remarksWithLeave } from '../lib/leave';
 
 export function AdminPage({ tab }: { tab: AdminTab }) {
-  const { nav } = useApp();
+  const { nav, model } = useApp();
+  if (model.me.role === 'HO')
+    return (
+      <>
+        <PageHead title="Offices" sub="Every office. You can open a new Area or branch; renaming, moving and closing offices are done by HO HRM." />
+        <OfficesTab />
+      </>
+    );
   return (
     <>
       <PageHead title="Admin" sub="Users, offices, designation lists and data." />
@@ -48,6 +55,7 @@ function UsersTab() {
   const [q, setQ] = useState('');
   const [role, setRole] = useState('');
   const [limit, setLimit] = useState(PAGE);
+  const [showPw, setShowPw] = useState(false);
   useEffect(() => { store.listUsers().then(setRows); }, [version]);
   useEffect(() => setLimit(PAGE), [q, role]);
 
@@ -65,16 +73,16 @@ function UsersTab() {
       await downloadXlsx(`PMUK_Staff_Tracker_Logins_${fileStamp()}.xlsx`, [{
         name: 'Logins',
         title: `Staff logins — exported ${fmtDate(new Date().toISOString())}. Keep this file private.`,
-        headers: ['Region', 'Area', 'Office', 'Office type', 'Staff ID (login)', 'Name', 'Designation', 'PME / PMF', 'Login role', 'Password', 'Password made from', 'Note'],
-        rows: list.map((r) => [r.region, r.area, r.office, r.officeType, r.username, r.name, r.designation, r.program, ROLE_LABEL[r.role], r.password, r.passwordSource, r.note]),
+        headers: ['Region', 'Area', 'Office', 'Office type', 'Login (Staff ID)', 'Name', 'Designation', 'PME / PMF', 'Login role', 'Current password', 'Password', 'Changed by the user on', 'Note'],
+        rows: list.map((r) => [r.region, r.area, r.office, r.officeType, r.username, r.name, r.designation, r.program, ROLE_LABEL[r.role], r.password, r.passwordSource, r.passwordChangedAt ? fmtDateTime(r.passwordChangedAt) : '', r.note]),
         textCols: [4, 9],
       }]);
     });
 
   return (
     <>
-      <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
-        {(['Admin', 'RM', 'HRA', 'AM', 'BM', 'Staff'] as Role[]).map((r) => (
+      <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-7">
+        {(['Admin', 'HO', 'RM', 'HRA', 'AM', 'BM', 'Staff'] as Role[]).map((r) => (
           <button key={r} className={cls('panel px-2.5 py-2 text-left hover:border-brand', role === r && 'border-brand')} onClick={() => setRole(role === r ? '' : r)}>
             <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted">{ROLE_LABEL[r]}</div>
             <div className="num font-display text-xl font-semibold">{byRole(r).toLocaleString('en-US')}</div>
@@ -89,11 +97,11 @@ function UsersTab() {
         </div>
       </div>
       <p className="mb-2 text-xs text-muted">
-        Regional Managers, HR&Admin at Region Offices, Area Managers and Branch Managers sign in with their Staff ID; the role comes from the designation and follows the person on transfer or promotion. Other staff have no login. To give a special user access, use “Give login” on their row (field staff) or “New HO login” (people not on the field roster). The list shows people who can sign in; tap “No login” to find everyone else.
+        Regional Managers, HR&Admin at Region Offices, Area Managers and Branch Managers sign in with their Staff ID; the role comes from the designation and follows the person on transfer or promotion. Other staff have no login. HO Users see every office and can do roster work, transfers and open offices, but not the Admin pages. Use “New HO login” for them. When someone changes their password you get a notification, and the password column and the login list show the new one.
       </p>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
-          <thead><tr><th>Login</th><th>Name</th><th>Designation / office</th><th>Role</th><th>Scope</th><th>Password</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Login</th><th>Name</th><th>Designation / office</th><th>Role</th><th>Scope</th><th>Password <button className="link ml-1 normal-case" onClick={() => setShowPw((x) => !x)}>{showPw ? 'hide' : 'show'}</button></th><th>Status</th><th /></tr></thead>
           <tbody>
             {shown.slice(0, limit).map((r) => {
               const u = r.user;
@@ -107,7 +115,14 @@ function UsersTab() {
                     {r.staff && u.role && <div className="text-xs text-warn">set by Admin</div>}
                   </td>
                   <td className="min-w-[8rem]">{r.scope}</td>
-                  <td className="whitespace-nowrap text-xs">{r.role === 'Staff' ? '' : u.passwordIsDefault ? <span className="text-warn">Default</span> : <span className="text-muted">Own</span>}</td>
+                  <td className="whitespace-nowrap text-xs">
+                    {r.role === 'Staff' ? '' : (
+                      <>
+                        {showPw && <div className="font-mono text-[13px] text-ink">{u.password || <span className="font-sans text-muted">not recorded</span>}</div>}
+                        {u.passwordIsDefault ? <span className="text-muted">First password</span> : r.passwordChangedAt ? <span className="text-warn" title={fmtDateTime(r.passwordChangedAt)}>Own, since {fmtDate(r.passwordChangedAt)}</span> : <span className="text-muted">Set by Admin</span>}
+                      </>
+                    )}
+                  </td>
                   <td>{r.role === 'Staff' && r.status === 'Active' ? <span className="chip bg-sunken text-muted">No login</span> : r.status === 'Active' ? <span className="chip bg-ok/10 text-ok">Can sign in</span> : <span className="chip bg-danger-soft text-danger">{r.status}</span>}</td>
                   <td className="whitespace-nowrap text-right">
                     {!r.staff && <button className="btn btn-ghost btn-sm" onClick={() => setEditing(u)}>Edit</button>}
@@ -140,7 +155,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
   const { model } = useApp();
   const act = useAction();
   const [v, setV] = useState({
-    username: user?.username ?? '', fullName: user?.fullName ?? '', role: (user?.role ?? 'HRA') as Role,
+    username: user?.username ?? '', fullName: user?.fullName ?? '', role: (user?.role ?? 'HO') as Role,
     regionId: user?.regionId ?? '', areaId: user?.areaId ?? '', officeId: user?.officeId ?? '', isActive: user?.isActive ?? true, password: '',
   });
   const set = (p: Partial<typeof v>) => setV((x) => ({ ...x, ...p }));
@@ -154,7 +169,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
   return (
     <Modal title={user ? `Edit ${user.username}` : 'New HO login'} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save</button></>}>
       <div className="space-y-3">
-        <p className="text-sm text-muted">For people who are not on the field roster, such as HO HRM or HO HR&Admin officers. Field staff already have a login (their Staff ID).</p>
+        <p className="text-sm text-muted">For people who are not on the field roster, such as HO Users. Field managers already have a login (their Staff ID).</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Username" htmlFor="u-username" hint="Lower case, e.g. hra.ho or their HO Staff ID">
             <input id="u-username" className="input font-mono" autoCapitalize="none" value={v.username} onChange={(e) => set({ username: e.target.value })} />
@@ -165,6 +180,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
         </div>
         <Field label="Role" htmlFor="u-role">
           <select id="u-role" className="input" value={v.role} onChange={(e) => set({ role: e.target.value as Role })}>
+            <option value="HO">HO User — every office, roster work, transfers, opening offices</option>
             <option value="HRA">HR&Admin — transfers only</option>
             <option value="Admin">Admin — HO HRM, everything</option>
             <option value="RM">Regional Manager — one Region</option>
@@ -198,7 +214,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
           </Field>
         )}
         {!user && (
-          <Field label="Password" htmlFor="u-password" hint="At least 6 characters. Give it to the person privately.">
+          <Field label="Password" htmlFor="u-password" hint="At least 6 characters. Give it to the person privately; it stays in your login list.">
             <input id="u-password" className="input font-mono" value={v.password} onChange={(e) => set({ password: e.target.value })} autoComplete="new-password" />
           </Field>
         )}
@@ -226,7 +242,7 @@ function ResetPassword({ row, onClose }: { row: store.UserRow; onClose: () => vo
           {row.staff && (
             <div className="rounded-md border border-line p-3">
               <div className="text-sm font-medium">Back to the default password</div>
-              <p className="mt-0.5 text-xs text-muted">Designation code @ date of birth (ddmmyy). Use this when someone forgets their password.</p>
+              <p className="mt-0.5 text-xs text-muted">Their first password, as in the login list. Use this when someone forgets their password.</p>
               <button className="btn btn-sm mt-2" onClick={async () => { let r: string | void = undefined; if (await act(async () => { r = await store.updateLogin(u.id, { password: null }); })) setDone(r ?? ''); }}>Reset to default</button>
             </div>
           )}
@@ -249,7 +265,7 @@ function RoleOverride({ row, onClose }: { row: store.UserRow; onClose: () => voi
   return (
     <Modal title={`${row.role === 'Staff' ? 'Give login' : 'Role'} — ${row.user.fullName}`} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save</button></>}>
       <div className="space-y-3">
-        <p className="text-sm text-muted">{row.staff?.designation} · {row.office ? row.office.name : ''}. From the designation: <strong className="text-ink">{row.derivedRole ? ROLE_LABEL[row.derivedRole] : '—'}</strong>. The scope always comes from the person's current office. They sign in with Staff ID <span className="font-mono text-ink">{row.user.username}</span>; their first password is the designation code @ ddmmyy of date of birth.</p>
+        <p className="text-sm text-muted">{row.staff?.designation} · {row.office ? row.office.name : ''}. From the designation: <strong className="text-ink">{row.derivedRole ? ROLE_LABEL[row.derivedRole] : '—'}</strong>. The scope always comes from the person's current office. They sign in with Staff ID <span className="font-mono text-ink">{row.user.username}</span>; their password is in the login list.</p>
         <Field label="Role" htmlFor="ro-role">
           <select id="ro-role" className="input" value={r} onChange={(e) => setR(e.target.value)}>
             <option value="">From designation ({row.derivedRole ? ROLE_LABEL[row.derivedRole] : '—'})</option>
@@ -257,6 +273,7 @@ function RoleOverride({ row, onClose }: { row: store.UserRow; onClose: () => voi
             <option value="AM">Area Manager — their Area</option>
             <option value="RM">Regional Manager — their Region</option>
             <option value="HRA">HR&Admin — transfers in their Region</option>
+            <option value="HO">HO User — every office</option>
             <option value="Staff">No login</option>
             <option value="Admin">Admin — everything</option>
           </select>
@@ -269,6 +286,7 @@ function RoleOverride({ row, onClose }: { row: store.UserRow; onClose: () => voi
 // =================================================================== offices
 function OfficesTab() {
   const { model } = useApp();
+  const admin = model.me.role === 'Admin';
   const act = useAction();
   const [regionId, setRegion] = useState(model.regions[0]?.id ?? '');
   const [q, setQ] = useState('');
@@ -308,11 +326,13 @@ function OfficesTab() {
                 <td className="num text-right">{counts.get(o.id)?.total ?? 0}</td>
                 <td>{o.isActive ? <span className="chip bg-ok/10 text-ok">Active</span> : <span className="chip bg-danger-soft text-danger">Deactivated</span>}</td>
                 <td className="whitespace-nowrap text-right">
-                  <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'rename', o })}>Rename</button>
-                  {o.type === 'Branch' && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'move', o })}>Move</button>}
-                  <button className="btn btn-ghost btn-sm" onClick={() => act(() => store.setOfficeActive(o.id, !o.isActive), o.isActive ? `${o.name} deactivated.` : `${o.name} reactivated.`)}>
-                    {o.isActive ? 'Deactivate' : 'Activate'}
-                  </button>
+                  {admin && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'rename', o })}>Rename</button>}
+                  {admin && o.type === 'Branch' && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'move', o })}>Move</button>}
+                  {admin && (
+                    <button className="btn btn-ghost btn-sm" onClick={() => act(() => store.setOfficeActive(o.id, !o.isActive), o.isActive ? `${o.name} deactivated.` : `${o.name} reactivated.`)}>
+                      {o.isActive ? 'Deactivate' : 'Activate'}
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -635,7 +655,7 @@ function DataTab() {
               </div>
             )}
             {plan.missingDob > 0 && (
-              <Notice>{plan.missingDob} staff have no date of birth in the file. Their first password uses their joining date instead (code@ddmmyy of joining). Add the date of birth later with Edit, then reset the password to default.</Notice>
+              <Notice>{plan.missingDob} staff have no date of birth in the file. Only managers who sign in need one; their first password then comes from the joining date or Staff ID instead (see the login list).</Notice>
             )}
             {plan.warnings.length > 0 && <Notice>{plan.warnings.map((w, i) => <div key={i}>{w}</div>)}</Notice>}
             {(plan.missingDesignation > 0 || plan.missingProgram > 0) && (

@@ -71,7 +71,7 @@ export function Login({ onLoggedIn, message }: { onLoggedIn: () => Promise<void>
                 <input id="login-remember" type="checkbox" checked={remember} onChange={(e) => setR(e.target.checked)} className="h-4 w-4 accent-[rgb(var(--brand))]" />
                 {S.rememberMe}
               </label>
-              <p className="text-xs text-muted">First password: your designation code, then @, then your date of birth as ddmmyy. Example for a Branch Manager born on 1 December 1994: <span className="font-mono text-ink">bm@011294</span>. Branch Managers, Area Managers, Regional Managers and HR&Admin sign in here.</p>
+              <p className="text-xs text-muted">For Branch Managers, Area Managers, Regional Managers, HR&Admin and HO. Your password comes from HO HRM; if you forget it, ask HO HRM to reset it.</p>
               {err && <p className="text-sm text-danger" role="alert">{err}</p>}
               <button className="btn btn-primary w-full py-2" disabled={busy}>{busy ? S.signingIn : S.signIn}</button>
             </div>

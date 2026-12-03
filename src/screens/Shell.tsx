@@ -9,6 +9,7 @@ import { cls } from '../lib/util';
 import { ROLE_LABEL, type Activity } from '../data/types';
 import { LeavePage } from './LeavePage';
 import { TransfersPage } from './TransfersPage';
+import { ResignPage } from './ResignPage';
 import { Home } from './Home';
 import { OfficePage } from './OfficePage';
 import { SearchPage, useSearch, SearchResults } from './Search';
@@ -26,11 +27,13 @@ export function Shell() {
   );
   const scope =
     me.role === 'Admin' ? 'HO HRM · all offices'
+      : me.role === 'HO' ? 'Head Office · all offices'
       : me.officeId ? model.label(me.officeId)
         : me.areaId ? model.areaById.get(me.areaId)?.name
           : me.regionId ? model.regionById.get(me.regionId)?.name
             : 'All Regions';
-  const manager = me.role === 'Admin' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
+  const manager = me.role === 'Admin' || me.role === 'HO' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
+  const pendingResign = model.resignations.filter((r) => r.status === 'Pending').length;
 
   // live notification toast for the Admin
   const seen = useRef(0);
@@ -41,14 +44,16 @@ export function Shell() {
     seen.current = liveActivity.length;
   }, [liveActivity, toast]);
 
-  const items: { label: string; route: Route; show: boolean; match: (r: Route) => boolean }[] = [
+  const items: { label: string; badge?: number; route: Route; show: boolean; match: (r: Route) => boolean }[] = [
     { label: S.navHome, route: { page: 'home' }, show: true, match: (r) => r.page === 'home' || (me.role === 'BM' && r.page === 'office') },
     { label: S.navSearch, route: { page: 'search' }, show: manager, match: (r) => r.page === 'search' },
     { label: S.navSummaries, route: { page: 'summary', tab: 'region' }, show: manager, match: (r) => r.page === 'summary' },
     { label: 'Leave', route: { page: 'leave' }, show: true, match: (r) => r.page === 'leave' },
     { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
-    { label: S.navActivity, route: { page: 'activity' }, show: manager, match: (r) => r.page === 'activity' },
+    { label: 'Resign', badge: me.role === 'Admin' ? pendingResign : 0, route: { page: 'resign' }, show: me.role !== 'HRA', match: (r) => r.page === 'resign' },
+    { label: S.navActivity, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
+    { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin' },
   ];
 
   return (
@@ -64,8 +69,8 @@ export function Shell() {
           </button>
           <nav className="ml-2 hidden items-center gap-0.5 md:flex">
             {items.filter((i) => i.show).map((i) => (
-              <button key={i.label} onClick={() => nav(i.route)} className={cls('rounded-md px-2.5 py-1.5 text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
-                {i.label}
+              <button key={i.label} onClick={() => nav(i.route)} className={cls('inline-flex items-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
+                {i.label}{!!i.badge && <span className="chip ml-1 bg-danger px-1.5 text-white">{i.badge}</span>}
               </button>
             ))}
           </nav>
@@ -96,7 +101,7 @@ export function Shell() {
             <div className="flex flex-col">
               {items.filter((i) => i.show).map((i) => (
                 <button key={i.label} onClick={() => { nav(i.route); setMenu(false); }} className={cls('rounded-md px-2 py-2 text-left text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : '')}>
-                  {i.label}
+                  {i.label}{!!i.badge && <span className="chip ml-1 bg-danger px-1.5 text-white">{i.badge}</span>}
                 </button>
               ))}
             </div>
@@ -139,14 +144,16 @@ export function Shell() {
 function Page({ route }: { route: Route }) {
   const { model } = useApp();
   const r = model.me.role;
-  const manager = r === 'Admin' || r === 'RM' || r === 'AM' || r === 'HRA';
+  const manager = r === 'Admin' || r === 'HO' || r === 'RM' || r === 'AM' || r === 'HRA';
   if (route.page === 'office') return <OfficePage key={route.id} officeId={route.id} />;
   if (route.page === 'search' && manager) return <SearchPage />;
   if (route.page === 'summary' && manager) return <Summaries tab={route.tab} />;
-  if (route.page === 'activity' && manager) return <ActivityPage />;
+  if (route.page === 'activity' && manager && r !== 'HO') return <ActivityPage />;
   if (route.page === 'leave') return <LeavePage />;
   if (route.page === 'transfers') return <TransfersPage />;
-  if (route.page === 'admin' && model.me.role === 'Admin') return <AdminPage tab={route.tab} />;
+  if (route.page === 'resign' && r !== 'HRA') return <ResignPage />;
+  if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
+  if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;
   return <Home />;
 }
 

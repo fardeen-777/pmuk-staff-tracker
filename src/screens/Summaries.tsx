@@ -163,7 +163,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
     <>
       <PageHead
         title="Summaries"
-        sub={model.me.role === 'Admin' ? 'All Regions. Every number opens the next level down.' : 'Offices in your scope. Every number opens the next level down.'}
+        sub={model.me.role === 'Admin' || model.me.role === 'HO' ? 'All Regions. Every number opens the next level down.' : 'Offices in your scope. Every number opens the next level down.'}
         actions={<button className="btn" onClick={exportCurrent}><Icon name="download" /> {S.exportExcel}</button>}
       />
       <Tabs

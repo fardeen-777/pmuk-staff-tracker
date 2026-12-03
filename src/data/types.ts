@@ -1,21 +1,25 @@
 // Data model. Phase 2 Postgres tables use the same shapes.
 
 /**
- * Admin = HO HRM (everything). RM / AM / BM = roster editors for their Region / Area / Branch (add, edit, remove,
- * leave; no transfers). HRA = HR&Admin (transfers only, within their Region or everywhere when no Region is set).
+ * Admin = HO HRM (everything). HO = HO User: every office, all roster work incl. transfers and opening offices, but no
+ * Admin pages (users, passwords, import, settings), no activity log and no resignation validation.
+ * RM / AM / BM = roster editors for their Region / Area / Branch (add, edit, remove, leave, resignations; no transfers).
+ * HRA = HR&Admin (transfers only, within their Region or everywhere when no Region is set).
  * Staff = everyone else: on the roster, but cannot sign in.
  */
-export type Role = 'Admin' | 'RM' | 'AM' | 'BM' | 'HRA' | 'Staff';
+export type Role = 'Admin' | 'HO' | 'RM' | 'AM' | 'BM' | 'HRA' | 'Staff';
 export type OfficeType = 'Region Office' | 'Area Office' | 'Branch';
 export type Program = 'PME' | 'PMF' | 'Common';
 export type DesignationLevel = 'Region' | 'Area' | 'Branch';
 export type StaffStatus = 'Active' | 'Removed';
-export type RemoveReason = 'Resigned' | 'Terminated' | 'Retired' | 'Deceased' | 'Other';
+/** Resignations go through the Resign button and the Admin's validation; they set the reason "Resigned". */
+export type RemoveReason = 'Terminated' | 'Retired' | 'Deceased' | 'Other';
+export type ResignStatus = 'Pending' | 'Validated' | 'Withdrawn';
 export type LeaveType = 'Paid' | 'Unpaid';
 export type LeaveCategory = 'Maternity leave' | 'Accident' | 'Others';
 export type ActionType =
   | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
-  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS';
+  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD';
 
 export interface Region { id: string; name: string }
 export interface Area { id: string; name: string; regionId: string }
@@ -102,6 +106,29 @@ export interface Leave {
   updatedBy: string;
 }
 
+/** A resignation application. The person stays on the roster until the Admin validates it. */
+export interface Resignation {
+  id: string;
+  staffRef: string;
+  staffId: string;
+  name: string;
+  designation: string;
+  program: Program | '';
+  officeId: string; // office when applied
+  officeName: string;
+  areaId: string | null;
+  regionId: string;
+  reason: string;
+  appliedOn: string; // yyyy-mm-dd, the date of the application
+  status: ResignStatus;
+  effectiveOn: string | null; // yyyy-mm-dd, set on validation (the person leaves the roster from this date)
+  decidedBy: string | null; // who validated or withdrew it
+  decidedAt: string | null;
+  decisionNote: string;
+  createdAt: string;
+  createdBy: string;
+}
+
 /**
  * A login. Staff accounts (staffRef set) take their role and scope from the person's current designation and
  * office, so they follow transfers and stop working when the person is removed. Manual accounts (staffRef null)
@@ -112,6 +139,7 @@ export interface User {
   username: string; // Staff ID for staff accounts
   password: string; // Phase 1 only — prototype, not secure
   passwordIsDefault: boolean;
+  passwordChangedAt?: string | null; // when the person last chose their own password
   fullName: string;
   staffRef: string | null;
   role: Role | null; // manual accounts: the role. Staff accounts: an override, or null to follow the designation
@@ -176,12 +204,13 @@ export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
 };
 
 export const PROGRAMS: Program[] = ['PME', 'PMF', 'Common'];
-export const REMOVE_REASONS: RemoveReason[] = ['Resigned', 'Terminated', 'Retired', 'Deceased', 'Other'];
+export const REMOVE_REASONS: RemoveReason[] = ['Terminated', 'Retired', 'Deceased', 'Other'];
 export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
 export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];
 
 export const ROLE_LABEL: Record<Role, string> = {
   Admin: 'Admin (HO HRM)',
+  HO: 'HO User',
   RM: 'Regional Manager',
   AM: 'Area Manager',
   BM: 'Branch Manager',

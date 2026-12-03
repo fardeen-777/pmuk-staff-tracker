@@ -160,7 +160,11 @@ export function buildDemoSeed(): SeedData {
       id: 'u-admin', username: 'admin', password: 'Admin@2026', passwordIsDefault: false, fullName: 'Fardeen Ahmed',
       staffRef: null, role: 'Admin', regionId: null, areaId: null, officeId: null, isActive: true,
     },
-    ...buildStaffUsers(staff, defaultDesignations(), new Set(['admin'])),
+    {
+      id: 'u-lamisha', username: 'lamisha', password: 'LNR@2026', passwordIsDefault: false, fullName: 'Lamisha Noor',
+      staffRef: null, role: 'HO', regionId: null, areaId: null, officeId: null, isActive: true,
+    },
+    ...buildStaffUsers(staff, defaultDesignations(), new Set(['admin', 'lamisha'])),
   ];
 
   // Two past transfers (HR&Admin) and some leave, so those pages have history

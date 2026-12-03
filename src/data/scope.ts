@@ -3,8 +3,9 @@ import { abbrFor } from './designations';
 
 // Who may see and do what. Used by the store (enforcement, like Phase 2 row-level security) and by the UI.
 //
-//              view offices            roster (add/edit/remove/leave/reviewed)   transfer     restore
-//   Admin      all                     all                                       all          yes
+//              view offices            roster (add/edit/remove/leave/resign/reviewed)  transfer     restore  open offices
+//   Admin      all                     all                                       all          yes      yes  (+ validates resignations)
+//   HO         all                     all                                       all          —        yes
 //   RM         own Region              own Region                                —            yes
 //   AM         own Area                Area Office + branches of own Area        —            —
 //   BM         own Branch              own Branch                                —            —
@@ -39,8 +40,8 @@ export function actorFor(u: User, staffById: Map<string, Staff>, officeById: Map
     ...base,
     fullName: s.name,
     role,
-    regionId: role === 'Admin' ? null : o.regionId,
-    areaId: role === 'Admin' || role === 'RM' || role === 'HRA' ? null : o.areaId,
+    regionId: role === 'Admin' || role === 'HO' ? null : o.regionId,
+    areaId: role === 'Admin' || role === 'HO' || role === 'RM' || role === 'HRA' ? null : o.areaId,
     officeId: role === 'BM' ? o.id : null,
     staffRef: s.id,
   };
@@ -49,6 +50,7 @@ export function actorFor(u: User, staffById: Map<string, Staff>, officeById: Map
 export function canViewOffice(a: Actor, o: Office): boolean {
   switch (a.role) {
     case 'Admin':
+    case 'HO':
       return true;
     case 'HRA':
       return !a.regionId || o.regionId === a.regionId;
@@ -63,15 +65,24 @@ export function canViewOffice(a: Actor, o: Office): boolean {
   }
 }
 
-export const canEditRoster = (a: Actor, o: Office) =>
-  o.isActive && (a.role === 'Admin' || a.role === 'RM' || a.role === 'AM' || a.role === 'BM') && canViewOffice(a, o);
+const EDITORS: Role[] = ['Admin', 'HO', 'RM', 'AM', 'BM'];
+const TRANSFERRERS: Role[] = ['Admin', 'HO', 'HRA'];
+
+export const canEditRoster = (a: Actor, o: Office) => o.isActive && EDITORS.includes(a.role) && canViewOffice(a, o);
 
 export const canTransfer = (a: Actor, from: Office, to?: Office) =>
-  (a.role === 'Admin' || a.role === 'HRA') && from.isActive && canViewOffice(a, from) && (!to || (to.isActive && canViewOffice(a, to)));
+  TRANSFERRERS.includes(a.role) && from.isActive && canViewOffice(a, from) && (!to || (to.isActive && canViewOffice(a, to)));
 
-export const canTransferAny = (a: Actor) => a.role === 'Admin' || a.role === 'HRA';
+export const canTransferAny = (a: Actor) => TRANSFERRERS.includes(a.role);
 export const canRestore = (a: Actor) => a.role === 'Admin' || a.role === 'RM';
 export const isAdmin = (a: Actor) => a.role === 'Admin';
+/** Admin and HO Users see every office, the head-office dashboard and summaries. */
+export const isHeadOffice = (a: Actor) => a.role === 'Admin' || a.role === 'HO';
+/** Opening new Areas and branches. Renaming, moving and deactivating stay with the Admin. */
+export const canOpenOffices = isHeadOffice;
+export const canValidateResignation = isAdmin;
+/** Designations whose holders sign in (BM, AM, RM, HR&Admin): only these need a date of birth on the roster. */
+export const signsIn = (designation: string, officeType: OfficeType) => roleForStaff(designation, officeType) !== 'Staff';
 
 // ---------------------------------------------------------------- default passwords
 

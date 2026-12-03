@@ -72,12 +72,14 @@ create table app.users (
   password_hash text,                -- null = staff default password
   full_name text not null,
   staff_ref uuid references app.staff(id) on delete cascade,
-  role text check (role in ('Admin', 'RM', 'AM', 'BM', 'HRA', 'Staff')),
+  role text check (role in ('Admin', 'HO', 'RM', 'AM', 'BM', 'HRA', 'Staff')),
   region_id text, area_id text, office_id text,
   is_active boolean not null default true,
   must_change boolean not null default false, -- set when Admin gives someone a temporary password
   failed_count int not null default 0,
-  locked_until timestamptz
+  locked_until timestamptz,
+  pw_copy bytea,                     -- the current password, encrypted, so HO HRM can look it up (login list)
+  pw_changed_at timestamptz          -- when the person last chose their own password
 );
 create unique index users_username on app.users (lower(username));
 create index on app.users (staff_ref);
@@ -110,6 +112,18 @@ create table app.leaves (
 );
 create index on app.leaves (staff_ref);
 
+-- Resignation applications. The person stays on the roster until the Admin validates.
+create table app.resignations (
+  id uuid primary key default gen_random_uuid(),
+  staff_ref uuid not null, staff_id text not null, name text not null, designation text not null, program text not null default '',
+  office_id text not null, office_name text not null, area_id text, region_id text not null,
+  reason text not null, applied_on date not null,
+  status text not null default 'Pending' check (status in ('Pending', 'Validated', 'Withdrawn')),
+  effective_on date, decided_by text, decided_at timestamptz, decision_note text not null default '',
+  created_at timestamptz not null default now(), created_by text not null
+);
+create index on app.resignations (staff_ref);
+
 create table app.activity (
   id uuid primary key default gen_random_uuid(),
   seq bigserial unique,
@@ -134,12 +148,25 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'meta'] loop
+  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'resignations', 'meta'] loop
     if t <> 'meta' then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
   end loop;
 end $$;
+
+-- ===================================================================================== CODE (re-runnable)
+-- Everything from here to "END CODE" is functions only. supabase/update-*.sql re-runs this part on a live
+-- database (after dropping the old functions), so updates never touch the data.
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where (n.nspname = 'public' and p.proname like 'api\_%') or (n.nspname = 'app' and p.proname <> '_bump') loop
+    execute format('drop function %s', f.sig);
+  end loop;
+end $$;
+drop type if exists app.actor;
 
 -- ----------------------------------------------------------------------------------------------- helpers
 create type app.actor as (
@@ -173,7 +200,7 @@ create function app.role_for(designation text, office_type text) returns text la
 create function app.role_short(r text) returns text language sql immutable as $$
   select case r when 'HRA' then 'HR&Admin' else r end $$;
 create function app.role_label(r text) returns text language sql immutable as $$
-  select case r when 'Admin' then 'Admin (HO HRM)' when 'RM' then 'Regional Manager' when 'AM' then 'Area Manager'
+  select case r when 'Admin' then 'Admin (HO HRM)' when 'HO' then 'HO User' when 'RM' then 'Regional Manager' when 'AM' then 'Area Manager'
     when 'BM' then 'Branch Manager' when 'HRA' then 'HR&Admin' when 'Staff' then 'No login' else coalesce(r, 'From designation') end $$;
 
 /** Who a login acts as, or null when it can't sign in. */
@@ -191,8 +218,8 @@ begin
   r := coalesce(u.role, app.role_for(s.designation, o.type));
   if r = 'Staff' then return null; end if;
   return row(u.id, u.username, s.name, r,
-    case when r = 'Admin' then null else o.region_id end,
-    case when r in ('Admin', 'RM', 'HRA') then null else o.area_id end,
+    case when r in ('Admin', 'HO') then null else o.region_id end,
+    case when r in ('Admin', 'HO', 'RM', 'HRA') then null else o.area_id end,
     case when r = 'BM' then o.id else null end,
     s.id, u.password_hash is null or u.must_change)::app.actor;
 end $$;
@@ -214,18 +241,27 @@ begin
   return a;
 end $$;
 
+/** Opening new Areas and branches: the Admin and HO Users. */
+create function app.require_office_opener(p_token text) returns app.actor language plpgsql stable as $$
+declare a app.actor := app.actor(p_token);
+begin
+  if a.role not in ('Admin', 'HO') then perform app.fail('Only HO HRM and HO Users can open offices.'); end if;
+  return a;
+end $$;
+
 create function app.can_view(a app.actor, o app.offices) returns boolean language sql immutable as $$
   select case a.role
     when 'Admin' then true
+    when 'HO' then true
     when 'HRA' then a.region_id is null or o.region_id = a.region_id
     when 'RM' then o.region_id = a.region_id
     when 'AM' then o.area_id is not null and o.area_id = a.area_id
     when 'BM' then o.id = a.office_id
     else false end $$;
 create function app.can_edit(a app.actor, o app.offices) returns boolean language sql immutable as $$
-  select o.is_active and a.role in ('Admin', 'RM', 'AM', 'BM') and app.can_view(a, o) $$;
+  select o.is_active and a.role in ('Admin', 'HO', 'RM', 'AM', 'BM') and app.can_view(a, o) $$;
 create function app.can_transfer(a app.actor, f app.offices, t app.offices) returns boolean language sql immutable as $$
-  select a.role in ('Admin', 'HRA') and f.is_active and app.can_view(a, f) and t.is_active and app.can_view(a, t) $$;
+  select a.role in ('Admin', 'HO', 'HRA') and f.is_active and app.can_view(a, f) and t.is_active and app.can_view(a, t) $$;
 
 create function app.actor_label(a app.actor) returns text language sql immutable as $$
   select a.full_name || ' (' || app.role_short(a.role) || ')' $$;
@@ -238,7 +274,7 @@ create function app.label(o app.offices) returns text language sql stable as $$
 
 create function app.actor_office(a app.actor) returns text language sql stable as $$
   select case
-    when a.role = 'Admin' then 'Head Office'
+    when a.role in ('Admin', 'HO') then 'Head Office'
     when a.office_id is not null then (select app.label(o) from app.offices o where o.id = a.office_id)
     when a.area_id is not null then (select name from app.areas where id = a.area_id)
     when a.region_id is not null then (select name from app.regions where id = a.region_id)
@@ -280,6 +316,24 @@ end $$;
 create function app.hash(pw text) returns text language sql volatile as $$
   select extensions.crypt(pw, extensions.gen_salt('bf', 8)) $$;
 
+-- Readable copy of each chosen password, for HO HRM's login list. Encrypted with a key kept in app.meta,
+-- so the plain passwords never sit in a table or a backup file.
+create function app.pw_key() returns text language sql stable as $$
+  select value #>> '{}' from app.meta where key = 'pwkey' $$;
+create function app.pw_seal(pw text) returns bytea language sql volatile as $$
+  select extensions.pgp_sym_encrypt(pw, app.pw_key()) $$;
+create function app.pw_open(b bytea) returns text language sql stable as $$
+  select case when b is null or app.pw_key() is null then null else extensions.pgp_sym_decrypt(b, app.pw_key()) end $$;
+/** The password a login works with now ('' when it was chosen before passwords were recorded). */
+create function app.current_pw(u app.users, s app.staff) returns text language sql stable as $$
+  select case when u.password_hash is null and s.id is not null then app.default_pw(s) else coalesce(app.pw_open(u.pw_copy), '') end $$;
+create function app.current_pw_source(u app.users, s app.staff) returns text language sql stable as $$
+  select case
+    when u.password_hash is null and s.id is not null then app.pw_source(s)
+    when u.pw_changed_at is not null then 'Changed by the user'
+    when u.pw_copy is not null then 'Set by Admin'
+    else 'Not recorded (changed before v2.1)' end $$;
+
 create function app.unique_username(base text) returns text language plpgsql stable as $$
 declare n int := 2; u text := base;
 begin
@@ -310,6 +364,12 @@ create function app.j_leave(l app.leaves) returns jsonb language sql immutable a
     'officeId', l.office_id, 'officeName', l.office_name, 'areaId', l.area_id, 'regionId', l.region_id,
     'from', app.ymd(l.date_from), 'to', app.ymd(l.date_to), 'type', l.type, 'category', l.category, 'note', l.note, 'cancelled', l.cancelled,
     'createdAt', app.iso(l.created_at), 'createdBy', l.created_by, 'updatedAt', app.iso(l.updated_at), 'updatedBy', l.updated_by) $$;
+create function app.j_resignation(r app.resignations) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', r.id, 'staffRef', r.staff_ref, 'staffId', r.staff_id, 'name', r.name, 'designation', r.designation, 'program', r.program,
+    'officeId', r.office_id, 'officeName', r.office_name, 'areaId', r.area_id, 'regionId', r.region_id,
+    'reason', r.reason, 'appliedOn', app.ymd(r.applied_on), 'status', r.status, 'effectiveOn', app.ymd(r.effective_on),
+    'decidedBy', r.decided_by, 'decidedAt', app.iso(r.decided_at), 'decisionNote', r.decision_note,
+    'createdAt', app.iso(r.created_at), 'createdBy', r.created_by) $$;
 create function app.j_activity(x app.activity) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', x.id, 'seq', x.seq, 'timestamp', app.iso(x.ts), 'userId', x.user_id, 'userName', x.user_name, 'role', x.role,
     'actorOffice', x.actor_office, 'action', x.action, 'officeId', x.office_id, 'officeName', x.office_name, 'regionId', x.region_id, 'areaId', x.area_id,
@@ -371,9 +431,7 @@ begin
     update app.users set failed_count = failed_count + 1,
       locked_until = case when failed_count + 1 >= 5 then now() + interval '10 minutes' else null end
     where id = u.id;
-    return jsonb_build_object('error', case when u.password_hash is null
-      then 'Wrong password. The first password is the designation code @ date of birth as ddmmyy, e.g. bm@011294.'
-      else 'Wrong password. This login has its own password now. Forgot it? Ask HO HRM to reset it.' end);
+    return jsonb_build_object('error', 'Wrong password. Forgot it? Ask HO HRM to reset it.');
   end if;
   if not u.is_active then perform app.fail('This login is deactivated. Contact HO HRM.'); end if;
   a := app.actor_for(u);
@@ -415,15 +473,18 @@ begin
   p_next := btrim(p_next);
   if length(p_next) < 6 then perform app.fail('The new password needs at least 6 characters.'); end if;
   if p_next = p_current then perform app.fail('Choose a password different from the current one.'); end if;
-  update app.users set password_hash = app.hash(p_next), must_change = false where id = u.id;
+  update app.users set password_hash = app.hash(p_next), must_change = false, pw_copy = app.pw_seal(p_next), pw_changed_at = now() where id = u.id;
+  -- tells HO HRM (unread notification) so the login list stays complete
+  perform app.log(a, 'PASSWORD', null, null, '[]', u.username || ' changed their password');
 end $$;
 
 /** Everything the signed-in person may see, in one call. */
 create function public.api_load(p_token text) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); adm boolean;
+declare a app.actor := app.actor(p_token); adm boolean; wide boolean;
 begin
   adm := a.role = 'Admin';
+  wide := a.role in ('Admin', 'HO');
   create temp table if not exists _scope_offices (id text primary key) on commit drop;
   create temp table if not exists _scope_staff (id uuid primary key) on commit drop;
   truncate _scope_offices, _scope_staff;
@@ -439,9 +500,11 @@ begin
     'scopeOfficeIds', coalesce((select jsonb_agg(id) from _scope_offices), '[]'),
     'staff', coalesce((select jsonb_agg(app.j_staff(s)) from app.staff s join _scope_staff ss on ss.id = s.id), '[]'),
     'transfers', coalesce((select jsonb_agg(app.j_transfer(t) order by t.effective_date desc, t.created_at desc) from app.transfers t
-      where t.staff_ref in (select id from _scope_staff) or (adm or t.from_office_id in (select id from _scope_offices)) or t.to_office_id in (select id from _scope_offices)), '[]'),
+      where t.staff_ref in (select id from _scope_staff) or (wide or t.from_office_id in (select id from _scope_offices)) or t.to_office_id in (select id from _scope_offices)), '[]'),
     'leaves', coalesce((select jsonb_agg(app.j_leave(l) order by l.date_from desc) from app.leaves l
-      where l.staff_ref in (select id from _scope_staff) or adm or l.office_id in (select id from _scope_offices)), '[]'),
+      where l.staff_ref in (select id from _scope_staff) or wide or l.office_id in (select id from _scope_offices)), '[]'),
+    'resignations', coalesce((select jsonb_agg(app.j_resignation(r) order by r.applied_on desc, r.created_at desc) from app.resignations r
+      where r.staff_ref in (select id from _scope_staff) or wide or r.office_id in (select id from _scope_offices)), '[]'),
     'designations', app.designations(),
     'settings', app.settings(),
     'unread', case when adm then (select count(*) from app.activity where not read_by_admin) else 0 end
@@ -451,7 +514,7 @@ end $$;
 create function app.can_see_activity(a app.actor, x app.activity) returns boolean language plpgsql stable as $$
 declare o app.offices;
 begin
-  if a.role = 'Admin' then return true; end if;
+  if a.role in ('Admin', 'HO') then return true; end if;
   if x.office_id is not null then
     select * into o from app.offices where id = x.office_id;
     if o.id is not null and app.can_view(a, o) then return true; end if;
@@ -526,7 +589,10 @@ begin
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
   if v->>'program' not in ('PME', 'PMF', 'Common') then perform app.fail('PME / PMF is required.'); end if;
-  if existing.id is null and v->>'dob' = '' then perform app.fail('Date of birth is required. It sets the default password.'); end if;
+  -- only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
+  if v->>'dob' = '' and app.role_for(v->>'designation', o.type) <> 'Staff' and (existing.id is null or existing.designation <> v->>'designation') then
+    perform app.fail('Date of birth is required for a Branch Manager, Area Manager, Regional Manager or HR&Admin.');
+  end if;
   if v->>'dob' <> '' then
     d := (v->>'dob')::date;
     if d < date '1940-01-01' or d > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('Check the date of birth.'); end if;
@@ -585,7 +651,8 @@ create function public.api_remove_staff(p_token text, p_ref uuid, p_reason text,
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; n text := btrim(coalesce(p_note, ''));
 begin
-  if coalesce(p_reason, '') not in ('Resigned', 'Terminated', 'Retired', 'Deceased', 'Other') then perform app.fail('Choose a reason.'); end if;
+  if p_reason = 'Resigned' then perform app.fail('Use the Resign button for resignations. HO HRM validates them.'); end if;
+  if coalesce(p_reason, '') not in ('Terminated', 'Retired', 'Deceased', 'Other') then perform app.fail('Choose a reason.'); end if;
   if p_reason = 'Other' and n = '' then perform app.fail('Write a note for "Other".'); end if;
   if p_date is null then perform app.fail('Choose the effective date.'); end if;
   select * into cur from app.staff where id = p_ref for update;
@@ -644,7 +711,7 @@ begin
   if not app.can_transfer(a, f, t) then
     perform app.fail(case when a.role = 'HRA' and a.region_id is not null
       then 'HR&Admin can transfer only between offices of their own Region. Ask HO HRM for transfers between Regions.'
-      else 'Only HR&Admin or HO HRM can make transfers.' end);
+      else 'Only HR&Admin, HO Users or HO HRM can make transfers.' end);
   end if;
   if f.id = t.id then perform app.fail('Choose a different office.'); end if;
   if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
@@ -732,6 +799,69 @@ begin
   perform app.log(a, 'LEAVE', o, st, '[]', n, l.id::text);
 end $$;
 
+-- ---------------------------------------------------------------------------------------- resignations
+/** BM, AM, RM, HO User or Admin records a resignation application. The person stays on the roster until validated. */
+create function public.api_apply_resignation(p_token text, p_input jsonb) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); st app.staff; o app.offices; rec app.resignations;
+  rs text := btrim(coalesce(p_input->>'reason', '')); ap date;
+begin
+  if rs = '' then perform app.fail('Write the reason for the resignation.'); end if;
+  if coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
+  ap := (p_input->>'appliedOn')::date;
+  if ap > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('The application date cannot be in the future.'); end if;
+  select * into st from app.staff where id = (p_input->>'staffRef')::uuid for update;
+  if st.id is null then perform app.fail('Staff record not found.'); end if;
+  if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  o := app.editable_office(st.office_id, a);
+  if exists (select 1 from app.resignations where staff_ref = st.id and status = 'Pending') then
+    perform app.fail('A resignation for this person is already waiting for HO HRM.');
+  end if;
+  insert into app.resignations (staff_ref, staff_id, name, designation, program, office_id, office_name, area_id, region_id, reason, applied_on, created_by)
+  values (st.id, st.staff_id, st.name, st.designation, st.program, o.id, app.label(o), o.area_id, o.region_id, rs, ap, app.actor_label(a))
+  returning * into rec;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'RESIGN', o, st, '[]', 'Resignation applied on ' || app.fmt_date(ap) || ' · ' || rs || '. Waiting for HO HRM to validate.', rec.id::text);
+end $$;
+
+/** Admin: accept the resignation. The person leaves the roster (Removed, reason Resigned) from the effective date. */
+create function public.api_validate_resignation(p_token text, p_id uuid, p_effective_on date) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); r app.resignations; st app.staff; o app.offices;
+begin
+  if p_effective_on is null then perform app.fail('Choose the date the person leaves (last working day).'); end if;
+  select * into r from app.resignations where id = p_id for update;
+  if r.id is null then perform app.fail('Resignation not found.'); end if;
+  if r.status <> 'Pending' then perform app.fail('This resignation is already ' || lower(r.status) || '.'); end if;
+  if p_effective_on < r.applied_on then perform app.fail('The leaving date cannot be before the application date.'); end if;
+  select * into st from app.staff where id = r.staff_ref for update;
+  if st.id is null then perform app.fail('Staff record not found.'); end if;
+  select * into o from app.offices where id = st.office_id;
+  if st.status = 'Active' then
+    update app.staff set status = 'Removed', removed_reason = 'Resigned', removed_note = r.reason, removed_on = p_effective_on,
+      removed_by = app.actor_label(a), updated_at = now(), updated_by = app.actor_label(a) where id = st.id returning * into st;
+    perform app.stamp(o.id, a);
+  end if;
+  update app.resignations set status = 'Validated', effective_on = p_effective_on, decided_by = app.actor_label(a), decided_at = now() where id = r.id;
+  perform app.log(a, 'RESIGN', o, st, '[]',
+    'Resignation validated: leaves the roster from ' || app.fmt_date(p_effective_on) || ' (applied ' || app.fmt_date(r.applied_on) || '). Login stopped.', r.id::text);
+end $$;
+
+/** Withdraw an application that is still waiting (the person stays). Admin, HO User or the office's manager. */
+create function public.api_withdraw_resignation(p_token text, p_id uuid, p_note text default '') returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r app.resignations; st app.staff; o app.offices; n text := btrim(coalesce(p_note, ''));
+begin
+  select * into r from app.resignations where id = p_id for update;
+  if r.id is null then perform app.fail('Resignation not found.'); end if;
+  if r.status <> 'Pending' then perform app.fail('This resignation is already ' || lower(r.status) || '.'); end if;
+  select * into st from app.staff where id = r.staff_ref;
+  o := app.editable_office(st.office_id, a);
+  update app.resignations set status = 'Withdrawn', decided_by = app.actor_label(a), decided_at = now(), decision_note = n where id = r.id;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'RESIGN', o, st, '[]', 'Resignation withdrawn (applied ' || app.fmt_date(r.applied_on) || ')' || case when n <> '' then ' · ' || n else '' end, r.id::text);
+end $$;
+
 -- ---------------------------------------------------------------------------------------- admin: logins
 create function public.api_list_users(p_token text) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
@@ -740,15 +870,17 @@ begin
   return coalesce((select jsonb_agg(row_json order by has_staff, uname) from (
     select (u.staff_ref is not null) as has_staff, lower(u.username) as uname,
       jsonb_build_object(
-        'user', jsonb_build_object('id', u.id, 'username', u.username, 'password', '', 'passwordIsDefault', u.password_hash is null,
+        'user', jsonb_build_object('id', u.id, 'username', u.username, 'password', case when coalesce(u.role, app.role_for(s.designation, o.type)) <> 'Staff' then app.current_pw(u, s) else '' end, 'passwordIsDefault', u.password_hash is null,
           'fullName', coalesce(s.name, u.full_name), 'staffRef', u.staff_ref, 'role', u.role, 'regionId', u.region_id, 'areaId', u.area_id,
           'officeId', u.office_id, 'isActive', u.is_active),
+        'passwordChangedAt', app.iso(u.pw_changed_at),
         'staff', case when s.id is null then null else app.j_staff(s) end,
         'office', case when o.id is null then null else app.j_office(o) end,
         'role', coalesce((app.actor_for(u)).role, u.role, app.role_for(s.designation, o.type)),
         'derivedRole', case when s.id is null then null else app.role_for(s.designation, o.type) end,
         'scope', case
           when coalesce(u.role, app.role_for(s.designation, o.type)) = 'Admin' then 'Everything'
+          when coalesce(u.role, app.role_for(s.designation, o.type)) = 'HO' then 'All offices'
           when s.id is not null and coalesce(u.role, app.role_for(s.designation, o.type)) in ('RM', 'HRA') then (select name from app.regions where id = o.region_id)
           when s.id is not null and coalesce(u.role, app.role_for(s.designation, o.type)) = 'AM' then (select name from app.areas where id = o.area_id)
           when s.id is not null then app.label(o)
@@ -776,17 +908,18 @@ begin
   elsif r = 'AM' then select region_id, id into reg, ar from app.areas where id = p_input->>'areaId'; if ar is null then perform app.fail('Choose the Area.'); end if;
   elsif r = 'BM' then select * into o from app.offices where id = p_input->>'officeId' and type = 'Branch'; if o.id is null then perform app.fail('Choose the Branch.'); end if;
     off := o.id; ar := o.area_id; reg := o.region_id;
-  elsif r = 'Admin' then null;
+  elsif r in ('Admin', 'HO') then null;
   else perform app.fail('Choose a role.'); end if;
   if prev.staff_ref is not null then perform app.fail('This is a staff login; change the person on the roster instead.'); end if;
   if prev.id is null and pw = '' then perform app.fail('Set a password for the new user.'); end if;
   if pw <> '' and length(pw) < 6 then perform app.fail('Password: at least 6 characters.'); end if;
   if prev.id = a.user_id and (not act or r <> 'Admin') then perform app.fail('You cannot deactivate or demote your own account.'); end if;
   uid := coalesce(prev.id, 'u-' || gen_random_uuid());
-  insert into app.users (id, username, password_hash, full_name, role, region_id, area_id, office_id, is_active, must_change)
+  insert into app.users (id, username, password_hash, full_name, role, region_id, area_id, office_id, is_active, must_change, pw_copy, pw_changed_at)
   values (uid, uname, case when pw <> '' then app.hash(pw) else prev.password_hash end, app.norm(p_input->>'fullName'), r, reg, ar, off, act,
-    case when pw <> '' then true else coalesce(prev.must_change, false) end)
-  on conflict (id) do update set username = excluded.username, password_hash = excluded.password_hash, must_change = excluded.must_change, full_name = excluded.full_name,
+    false, case when pw <> '' then app.pw_seal(pw) else prev.pw_copy end, case when pw <> '' then null else prev.pw_changed_at end)
+  on conflict (id) do update set username = excluded.username, password_hash = excluded.password_hash, must_change = excluded.must_change,
+    pw_copy = excluded.pw_copy, pw_changed_at = excluded.pw_changed_at, full_name = excluded.full_name,
     role = excluded.role, region_id = excluded.region_id, area_id = excluded.area_id, office_id = excluded.office_id, is_active = excluded.is_active;
   perform app.log(a, 'USER_ADMIN', null, null,
     case when prev.id is not null and prev.role <> r then jsonb_build_array(jsonb_build_object('field', 'Role', 'from', app.role_label(prev.role), 'to', app.role_label(r))) else '[]' end,
@@ -810,13 +943,14 @@ begin
     if jsonb_typeof(p_change->'password') = 'null' then
       if u.staff_ref is null then perform app.fail('Only staff logins have a default password. Type a new one instead.'); end if;
       select * into s from app.staff where id = u.staff_ref;
-      update app.users set password_hash = null, must_change = false, failed_count = 0, locked_until = null where id = u.id;
+      update app.users set password_hash = null, must_change = false, failed_count = 0, locked_until = null, pw_copy = null, pw_changed_at = null where id = u.id;
       shown := app.default_pw(s);
       ch := ch || jsonb_build_object('field', 'Password', 'from', '', 'to', 'reset to default');
     else
       pw := btrim(p_change->>'password');
       if length(pw) < 6 then perform app.fail('Password: at least 6 characters.'); end if;
-      update app.users set password_hash = app.hash(pw), must_change = true, failed_count = 0, locked_until = null where id = u.id;
+      update app.users set password_hash = app.hash(pw), must_change = false, failed_count = 0, locked_until = null, pw_copy = app.pw_seal(pw), pw_changed_at = null where id = u.id;
+      shown := pw;
       ch := ch || jsonb_build_object('field', 'Password', 'from', '', 'to', 'reset');
     end if;
   end if;
@@ -831,17 +965,21 @@ begin
   return shown;
 end $$;
 
-/** People who can sign in from the roster, with their default password while they still use it. */
+/** Every login that can be used, with its current password: HO logins first, then the field logins. */
 create function public.api_login_list(p_token text) returns jsonb
-language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.require_admin(p_token);
+language plpgsql security definer set search_path = app, public, extensions as $$
+declare a app.actor := app.require_admin(p_token); nos app.staff;
 begin
   return coalesce((select jsonb_agg(jsonb_build_object(
+      'username', u.username, 'name', u.full_name, 'designation', '', 'program', '', 'office', 'Head Office', 'officeType', 'Head Office',
+      'area', '', 'region', '', 'role', u.role, 'password', app.current_pw(u, nos), 'passwordSource', app.current_pw_source(u, nos),
+      'passwordChangedAt', app.iso(u.pw_changed_at), 'note', '') order by u.role, u.username)
+    from app.users u where u.staff_ref is null and u.role is not null and u.is_active), '[]')
+  || coalesce((select jsonb_agg(jsonb_build_object(
       'username', u.username, 'name', s.name, 'designation', s.designation, 'program', s.program, 'office', app.label(o), 'officeType', o.type,
       'area', coalesce((select name from app.areas where id = o.area_id), ''), 'region', (select name from app.regions where id = o.region_id),
       'role', coalesce(u.role, app.role_for(s.designation, o.type)),
-      'password', case when u.password_hash is null then app.default_pw(s) else '' end,
-      'passwordSource', case when u.password_hash is null then app.pw_source(s) else 'Changed by the user' end,
+      'password', app.current_pw(u, s), 'passwordSource', app.current_pw_source(u, s), 'passwordChangedAt', app.iso(u.pw_changed_at),
       'note', case when (select count(*) from app.staff s2 where s2.staff_id = s.staff_id and s2.status = 'Active') > 1
         then 'Staff ID ' || s.staff_id || ' is used by two people; this login is ' || u.username else '' end)
     order by o.region_id, o.area_id nulls first, o.name, s.name)
@@ -855,7 +993,7 @@ create function app.office_log(a app.actor, o app.offices, ch jsonb, n text) ret
 
 create function public.api_add_area(p_token text, p_region_id text, p_name text) returns void
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.require_admin(p_token); r app.regions; n text := app.norm(p_name); aid text; o app.offices;
+declare a app.actor := app.require_office_opener(p_token); r app.regions; n text := app.norm(p_name); aid text; o app.offices;
 begin
   select * into r from app.regions where id = p_region_id;
   if r.id is null then perform app.fail('Choose the Region.'); end if;
@@ -870,7 +1008,7 @@ end $$;
 
 create function public.api_add_branch(p_token text, p_area_id text, p_name text) returns void
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.require_admin(p_token); ar app.areas; n text := app.norm(p_name); oid text; o app.offices;
+declare a app.actor := app.require_office_opener(p_token); ar app.areas; n text := app.norm(p_name); oid text; o app.offices;
 begin
   select * into ar from app.areas where id = p_area_id;
   if ar.id is null then perform app.fail('Choose the Area.'); end if;
@@ -983,7 +1121,7 @@ begin
   if p_mode not in ('replace', 'merge') then perform app.fail('Unknown import mode.'); end if;
   if p_mode = 'replace' then
     -- "where true": Supabase refuses a DELETE with no WHERE clause (safeupdate)
-    delete from app.leaves where true; delete from app.transfers where true;
+    delete from app.leaves where true; delete from app.transfers where true; delete from app.resignations where true;
     delete from app.users where staff_ref is not null;
     delete from app.staff where true; delete from app.offices where true; delete from app.areas where true; delete from app.regions where true;
   end if;
@@ -1037,11 +1175,12 @@ begin
     'areas', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.areas x),
     'offices', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.offices x),
     'staff', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.staff x),
-    'users', (select coalesce(jsonb_agg(to_jsonb(x) - 'password_hash'), '[]') from app.users x),
+    'users', (select coalesce(jsonb_agg(to_jsonb(x) - 'password_hash' - 'pw_copy'), '[]') from app.users x),
     'transfers', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.transfers x),
     'leaves', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.leaves x),
+    'resignations', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.resignations x),
     'activity', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.activity x),
-    'meta', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.meta x));
+    'meta', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.meta x where x.key <> 'pwkey'));
 end $$;
 
 -- Keep-alive: a free Supabase project pauses after about a week with no use. The GitHub "keep-alive"
@@ -1061,3 +1200,4 @@ begin
     if exists (select 1 from pg_roles where rolname = 'anon') then execute format('grant execute on function %s to anon, authenticated', f.sig); end if;
   end loop;
 end $$;
+-- ===================================================================================== END CODE

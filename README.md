@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.0)
+# PMUK Staff Tracker (v2.1)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -13,6 +13,7 @@ Two modes, same app:
 
 1. **Database.** supabase.com → New project (Region: South Asia (Mumbai)). SQL Editor → New query → paste all of `supabase/setup.sql` → Run. It ends with “PMUK Staff Tracker database is ready”.
    Running it again **wipes all tracker data** (it recreates everything) — only do that to start over.
+   **Updating a live database:** run the matching `supabase/update-*.sql` instead. It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
 2. **Connect the app.** Supabase → Project Settings → API (or *Connect*): copy the Project URL and the anon / publishable key into `.env.production`.
 3. **Host.** Push this folder to a public GitHub repo. Settings → Pages → Source: **GitHub Actions**. The `Deploy to GitHub Pages` workflow builds and publishes on every push to `main`: `https://<user>.github.io/<repo>/`.
 4. **First sign-in.** `admin` / `Admin@2026`. The app asks for a new password straight away. Then Admin → Import → upload `MF_Field_Staff_Status_*.xlsx` → Replace everything. That creates the 605 manager logins (Admin → Users → Login list exports them).
@@ -62,6 +63,13 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 | `src/lib/excel.ts` | SheetJS export; Staff IDs written as text cells. |
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
+
+## What changed in v2.1
+
+- **HO Users** (role `HO`, e.g. `lamisha`): every office; add, edit, remove, leave, transfers, resignations; open new Areas and branches (Offices page). They see the HO dashboard, summaries, Leave, Transfers and Resign, but not the Admin pages (users, passwords, import, settings), the activity log, or resignation validation.
+- **Resign button** on every roster row (BM, AM, RM, HO User, Admin): reason + application date. The remarks show “Resignation applied on …” and the person stays on the roster. **Resign** page lists every application (waiting, validated, withdrawn) with filters and Excel. The Admin presses **Validate** (with the leaving date): the person moves to Removed (reason Resigned) and stays on the list. Pending applications can be withdrawn. “Resigned” is no longer a Remove reason.
+- **Date of birth** is asked only for designations that sign in (BM, AM, RM, HR&Admin), when added or promoted into one. No screen or error message explains how passwords are made.
+- **Passwords:** when someone changes their password the Admin gets a notification; the Users page (show/hide) and the login list Excel show each login's current password, how it was set and when it changed. Copies are encrypted in the database (key in `app.meta`, never in backups). Passwords set by the Admin are not forced to change.
 
 ## What changed in v2.0
 
