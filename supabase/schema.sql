@@ -982,9 +982,10 @@ declare a app.actor := app.require_admin(p_token);
 begin
   if p_mode not in ('replace', 'merge') then perform app.fail('Unknown import mode.'); end if;
   if p_mode = 'replace' then
-    delete from app.leaves; delete from app.transfers;
+    -- "where true": Supabase refuses a DELETE with no WHERE clause (safeupdate)
+    delete from app.leaves where true; delete from app.transfers where true;
     delete from app.users where staff_ref is not null;
-    delete from app.staff; delete from app.offices; delete from app.areas; delete from app.regions;
+    delete from app.staff where true; delete from app.offices where true; delete from app.areas where true; delete from app.regions where true;
   end if;
   insert into app.regions select x->>'id', x->>'name' from jsonb_array_elements(p_regions) x on conflict (id) do nothing;
   insert into app.areas select x->>'id', x->>'name', x->>'regionId' from jsonb_array_elements(p_areas) x on conflict (id) do nothing;
