@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import * as store from '../data/store';
 import { S } from '../strings';
-import { Notice } from '../components/ui';
+import { Notice, ThemeToggle } from '../components/ui';
 
 type Demo = { role: string; username: string; password: string; who: string };
 
@@ -30,7 +30,8 @@ export function Login({ onLoggedIn, message }: { onLoggedIn: () => Promise<void>
   };
 
   return (
-    <div className="min-h-screen bg-bg">
+    <div className="relative min-h-screen bg-bg">
+      <ThemeToggle className="absolute right-[max(12px,env(safe-area-inset-right,0px))] top-[calc(env(safe-area-inset-top,0px)+12px)]" />
       <div className="gutter mx-auto grid min-h-screen max-w-5xl items-center gap-8 py-8 md:grid-cols-[1.1fr_1fr]">
         <section className="min-w-0">
           <div className="mb-6 flex items-center gap-3">

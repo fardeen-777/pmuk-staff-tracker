@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, type Route } from '../state';
 import { S } from '../strings';
-import { Field, Icon, Modal } from '../components/ui';
+import { Field, Icon, Modal, ThemeToggle } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import { Mark } from './Login';
 import { cls } from '../lib/util';
@@ -86,6 +86,7 @@ export function Shell() {
               <div className="truncate text-sm font-medium">{me.fullName}</div>
               <div className="truncate text-xs text-muted">{ROLE_LABEL[me.role]} · {scope}</div>
             </div>
+            <ThemeToggle />
             <button className="btn btn-ghost btn-sm" onClick={() => setPw('ask')} title="Change password" aria-label="Change password">
               <Icon name="key" />
             </button>

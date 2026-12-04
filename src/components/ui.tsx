@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Program } from '../data/types';
 import { cls } from '../lib/util';
+import { currentTheme, setTheme, type Theme } from '../lib/theme';
 
 // ---------- icons (inline, stroke uses currentColor) ----------
 const paths: Record<string, ReactNode> = {
@@ -23,6 +24,8 @@ const paths: Record<string, ReactNode> = {
   key: <><circle cx="7.5" cy="15.5" r="4.5" /><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2" /></>,
   user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
   eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
+  moon: <><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></>,
 };
 export function Icon({ name, className = 'h-4 w-4' }: { name: keyof typeof paths | string; className?: string }) {
   return (
@@ -148,6 +151,30 @@ export function NumLink({ n, onClick, tone }: { n: number; onClick?: () => void;
   return (
     <button onClick={onClick} className={cls('num link font-medium', tone)}>
       {n.toLocaleString('en-US')}
+    </button>
+  );
+}
+
+/** Light / dark switch for the top bar and the sign-in page. */
+export function ThemeToggle({ className }: { className?: string }) {
+  const [t, setT] = useState<Theme>(currentTheme);
+  useEffect(() => {
+    // follow the device while the person has not picked a theme
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const on = () => setT(currentTheme());
+    mq?.addEventListener?.('change', on);
+    return () => mq?.removeEventListener?.('change', on);
+  }, []);
+  const next: Theme = t === 'dark' ? 'light' : 'dark';
+  const label = next === 'dark' ? 'Dark theme' : 'Light theme';
+  return (
+    <button
+      className={cls('btn btn-ghost btn-sm', className)}
+      onClick={() => { setTheme(next); setT(next); }}
+      title={`Switch to ${label.toLowerCase()}`}
+      aria-label={`Switch to ${label.toLowerCase()}`}
+    >
+      <Icon name={t === 'dark' ? 'sun' : 'moon'} />
     </button>
   );
 }
