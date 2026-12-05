@@ -43,6 +43,7 @@ const update = `-- =============================================================
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
+-- v2.2.1: restoring someone whose resignation/removal went through a request marks that request Undone. Safe to run again.
 -- =====================================================================================================
 
 -- ---------------------------------------------------------------------------------------- new columns & tables
@@ -107,7 +108,7 @@ ${hoUser}
 
 ${reload}
 
-select 'Update to v2.2 done' as result;
+select 'Update to v2.2.1 done' as result;
 `;
 writeFileSync('supabase/update-2.2.sql', update);
 console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.2.sql', update.length / 1024 | 0, 'KB');

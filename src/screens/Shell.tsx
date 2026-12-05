@@ -10,6 +10,7 @@ import { ROLE_LABEL, type Activity } from '../data/types';
 import { LeavePage } from './LeavePage';
 import { TransfersPage } from './TransfersPage';
 import { RequestsPage } from './RequestsPage';
+import { LeaversPage } from './LeaversPage';
 import { waitingForMe } from '../lib/requests';
 import { Home } from './Home';
 import { OfficePage } from './OfficePage';
@@ -51,7 +52,8 @@ export function Shell() {
     { label: S.navSummaries, route: { page: 'summary', tab: 'region' }, show: manager, match: (r) => r.page === 'summary' },
     { label: 'Leave', route: { page: 'leave' }, show: true, match: (r) => r.page === 'leave' },
     { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
-    { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' || r.page === 'resign' },
+    { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' },
+    { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
     { label: S.navActivity, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
     { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin' },
@@ -153,7 +155,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'activity' && manager && r !== 'HO') return <ActivityPage />;
   if (route.page === 'leave') return <LeavePage />;
   if (route.page === 'transfers') return <TransfersPage />;
-  if (route.page === 'resign') return <RequestsPage key="resign" kind="RESIGN" />;
+  if (route.page === 'resign') return <LeaversPage />;
   if (route.page === 'requests') return <RequestsPage key={route.kind ?? 'all'} kind={route.kind} />;
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
   if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;

@@ -647,9 +647,15 @@ end $$;
 
 create function public.api_restore_staff(p_token text, p_ref uuid) returns void
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; was text;
+declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; was text; rid uuid;
 begin
   if a.role not in ('Admin', 'RM') then perform app.fail('Only the Admin or the Regional Manager can restore staff.'); end if;
+  -- a finished resignation / removal request: HO HRM undoes it properly (marks it Undone, tells everyone)
+  if a.role = 'Admin' then
+    select r.id into rid from app.requests r where r.kind in ('RESIGN', 'REMOVE') and r.status = 'Approved' and r.result_ref = p_ref::text
+      order by r.created_at desc limit 1;
+    if rid is not null then perform public.api_request_undo(p_token, rid); return; end if;
+  end if;
   select * into cur from app.staff where id = p_ref for update;
   if cur.id is null then perform app.fail('Staff record not found.'); end if;
   if cur.status <> 'Removed' then perform app.fail('This person is already active.'); end if;
@@ -659,6 +665,8 @@ begin
     updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
   perform app.stamp(o.id, a);
   perform app.log(a, 'RESTORE', o, cur, '[]', 'Was removed: ' || coalesce(was, '') || '. Login works again.');
+  update app.requests set status = 'Undone', undone_by = app.actor_label(a), undone_at = now()
+    where kind in ('RESIGN', 'REMOVE') and status = 'Approved' and result_ref = cur.id::text;
 end $$;
 
 create function public.api_mark_reviewed(p_token text, p_office_id text) returns void
@@ -1024,7 +1032,7 @@ begin
   if a.role = 'Admin' then
     cur := app.do_remove(a, cur, p_reason, n, p_date);
     perform app.record_direct(a, r, cur.id::text);
-    return jsonb_build_object('applied', true);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
   perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '. Waiting for HO HRM.', a);
   perform app.log(a, 'REQUEST', o, cur, '[]', 'Removal requested (' || p_reason || case when n <> '' then ' — ' || n else '' end || '). Waiting for HO HRM.', r.id::text);
@@ -1100,7 +1108,7 @@ begin
     update app.requests set payload = payload || jsonb_build_object('effectiveOn', eff) where id = r.id returning * into r;
     st := app.do_remove(a, st, 'Resigned', rs, eff);
     perform app.record_direct(a, r, st.id::text);
-    return jsonb_build_object('applied', true);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
   perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ' (applied ' || app.fmt_date(ap) || ').', a);
   perform app.log(a, 'REQUEST', o, st, '[]', 'Resignation applied on ' || app.fmt_date(ap) || ' · ' || rs || '.', r.id::text);

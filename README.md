@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.2)
+# PMUK Staff Tracker (v2.2.1)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -63,6 +63,11 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 | `src/lib/excel.ts` | SheetJS export; Staff IDs written as text cells. |
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
+
+## What changed in v2.2.1
+
+- **Resignations tab** (top menu): everyone who left the offices you can see — starts on resignations, switch the reason to see removals. Filters by date, Region, Area and designation; Excel export. HO HRM gets **Undo** on every row (puts the person back where they were; their login works again). Old `#resign` links open it.
+- Restoring someone whose resignation or removal went through a request now marks that request **Undone** (HO HRM's restore notifies everyone the request reached). Database: run `supabase/update-2.2.sql` again — it is safe to re-run.
 
 ## What changed in v2.2
 
