@@ -129,3 +129,31 @@ export function buildStaffUsers(staff: Staff[], designations: Designation[], tak
   }
   return out;
 }
+
+// ---------------------------------------------------------------- requests (v2.2), same rules as supabase/schema.sql
+/** Does this validation step belong to me? (BM → my branch, AM → my Area, RM / HR&Admin → my Region.) */
+export function stepIsMine(a: Actor, st: { role: Role; scope: string | null }): boolean {
+  if (a.role !== st.role) return false;
+  switch (st.role) {
+    case 'BM': return a.officeId === st.scope;
+    case 'AM': return a.areaId === st.scope;
+    case 'RM': return a.regionId === st.scope;
+    case 'HRA': return a.regionId === null || a.regionId === st.scope;
+    default: return true;
+  }
+}
+const STARTERS: Role[] = ['Admin', 'HO', 'RM', 'AM', 'BM', 'HRA'];
+/** New hires and removals: anyone who signs in, in offices they can see. Only HO HRM's go straight through. */
+export const canStartRoster = (a: Actor, o: Office) => o.isActive && STARTERS.includes(a.role) && canViewOffice(a, o);
+/** Transfers: the BM (own branch), HR&Admin (own Region), HO Users and HO HRM. Never your own. */
+export const canStartTransfer = (a: Actor, o: Office, s?: Staff) =>
+  o.isActive && (!s || s.id !== a.staffRef) &&
+  (a.role === 'Admin' || a.role === 'HO' || (a.role === 'HRA' && canViewOffice(a, o)) || (a.role === 'BM' && o.id === a.officeId));
+/** Resignations: never your own. A BM's is started by the AM, HR&Admin, HO; an AM's or RM's by HR&Admin or HO. */
+export function canStartResign(a: Actor, o: Office, s: Staff): boolean {
+  if (s.id === a.staffRef || !canStartRoster(a, o)) return false;
+  const target = roleForStaff(s.designation, o.type);
+  if (target === 'BM') return ['Admin', 'HO', 'HRA', 'AM'].includes(a.role);
+  if (target === 'AM' || target === 'RM') return ['Admin', 'HO', 'HRA'].includes(a.role);
+  return true;
+}

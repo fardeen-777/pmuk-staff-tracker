@@ -4,6 +4,7 @@ import { useAction, useApp } from '../state';
 import { NumLink, PageHead, Stat, Icon } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import { activeOffices, countsByOffice, sortOffices, sum, updatedSince } from '../lib/stats';
+import { isOverdue, KIND_LABEL, OVERDUE_DAYS, waitingForMe } from '../lib/requests';
 import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util';
 import type { Activity, Office } from '../data/types';
 import { OfficePage } from './OfficePage';
@@ -15,10 +16,23 @@ export function Home() {
   if (model.me.role === 'BM') {
     if (!model.me.officeId || !model.officeById.has(model.me.officeId))
       return <p className="text-muted">Your account is not linked to an active branch. Ask HO HRM to check your user settings.</p>;
-    return <OfficePage officeId={model.me.officeId} />;
+    return <><WaitingBanner /><OfficePage officeId={model.me.officeId} /></>;
   }
   if (model.me.role === 'Admin' || model.me.role === 'HO') return <AdminHome />;
   return <ManagerHome />;
+}
+
+/** "3 requests wait for your approval" for BM, AM, RM and HR&Admin. */
+function WaitingBanner() {
+  const { model, nav } = useApp();
+  const n = waitingForMe(model.me, model.requests).length;
+  if (!n) return null;
+  return (
+    <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
+      <span><strong className="text-warn">{n} request{n === 1 ? '' : 's'}</strong> waiting for your approval.</span>
+      <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />
+    </button>
+  );
 }
 
 function ManagerHome() {
@@ -43,9 +57,10 @@ function ManagerHome() {
       <PageHead
         eyebrow={ROLE_LABEL[me.role]}
         title={scope}
-        sub={me.role === 'HRA' ? `${offices.length} offices. You can transfer staff between them; open an office and press Transfer, or use the Transfers page.` : `${offices.length} offices in your scope`}
-        actions={me.role === 'HRA' ? <button className="btn btn-primary" onClick={() => nav({ page: 'transfers' })}>Transfers</button> : undefined}
+        sub={me.role === 'HRA' ? `${offices.length} offices. Open an office to start a transfer, resignation or new hire; approve requests coming to your Region under Requests.` : `${offices.length} offices in your scope`}
+        actions={me.role === 'HRA' ? <button className="btn btn-primary" onClick={() => nav({ page: 'requests' })}>Requests</button> : undefined}
       />
+      <WaitingBanner />
       <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Staff" value={total.total.toLocaleString('en-US')} />
         <Stat label="PME" value={total.pme} tone="pme" />
@@ -124,7 +139,8 @@ function AdminHome() {
   useEffect(() => {
     if (admin) store.listActivity({ limit: 15 }).then(setFeed);
   }, [version, admin]);
-  const pendingResign = model.resignations.filter((r) => r.status === 'Pending').length;
+  const openReq = model.requests.filter((r) => r.status === 'Pending');
+  const overdue = openReq.filter(isOverdue).length;
   const counts = useMemo(() => countsByOffice(model), [model]);
   const offices = activeOffices(model);
   const t = sum(offices.map((o) => counts.get(o.id)!));
@@ -155,9 +171,13 @@ function AdminHome() {
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>
 
-      {pendingResign > 0 && (
-        <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-danger/40 px-3 py-2 text-left text-sm hover:border-danger" onClick={() => nav({ page: 'resign' })}>
-          <span><strong className="text-danger">{pendingResign} resignation{pendingResign === 1 ? '' : 's'}</strong> waiting for HO HRM{admin ? ' to validate' : ''}.</span>
+      {openReq.length > 0 && (
+        <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
+          <span>
+            <strong className="text-warn">{openReq.length} request{openReq.length === 1 ? '' : 's'}</strong> waiting{admin ? ' for your validation' : ''}
+            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
+            {admin && overdue > 0 && <> · <strong className="text-danger">{overdue} older than {OVERDUE_DAYS} days</strong></>}
+          </span>
           <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />
         </button>
       )}
@@ -210,7 +230,7 @@ function AdminHome() {
                 ['Region Summary', () => nav({ page: 'summary', tab: 'region' })],
                 ['Designation Summary', () => nav({ page: 'summary', tab: 'designation' })],
                 ['Offices not updated', () => openOfficeSummary(true)],
-                ['Resignations', () => nav({ page: 'resign' })],
+                ['Requests', () => nav({ page: 'requests' })],
                 ['Import Excel', () => nav({ page: 'admin', tab: 'data' })],
                 ['Users', () => nav({ page: 'admin', tab: 'users' })],
                 ['Offices', () => nav({ page: 'admin', tab: 'offices' })],
@@ -221,7 +241,7 @@ function AdminHome() {
                 ['Offices not updated', () => openOfficeSummary(true)],
                 ['Leave', () => nav({ page: 'leave' })],
                 ['Transfers', () => nav({ page: 'transfers' })],
-                ['Resignations', () => nav({ page: 'resign' })],
+                ['Requests', () => nav({ page: 'requests' })],
                 ['Open an office', () => nav({ page: 'admin', tab: 'offices' })],
               ]).map(([l, f]) => (
                 <button key={l as string} className="btn justify-between" onClick={f as () => void}>

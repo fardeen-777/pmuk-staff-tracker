@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.1)
+# PMUK Staff Tracker (v2.2)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -13,7 +13,7 @@ Two modes, same app:
 
 1. **Database.** supabase.com → New project (Region: South Asia (Mumbai)). SQL Editor → New query → paste all of `supabase/setup.sql` → Run. It ends with “PMUK Staff Tracker database is ready”.
    Running it again **wipes all tracker data** (it recreates everything) — only do that to start over.
-   **Updating a live database:** run the matching `supabase/update-*.sql` instead. It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
+   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.2 works on v2.0 and v2.1). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
 2. **Connect the app.** Supabase → Project Settings → API (or *Connect*): copy the Project URL and the anon / publishable key into `.env.production`.
 3. **Host.** Push this folder to a public GitHub repo. Settings → Pages → Source: **GitHub Actions**. The `Deploy to GitHub Pages` workflow builds and publishes on every push to `main`: `https://<user>.github.io/<repo>/`.
 4. **First sign-in.** `admin` / `Admin@2026`. The app asks for a new password straight away. Then Admin → Import → upload `MF_Field_Staff_Status_*.xlsx` → Replace everything. That creates the 605 manager logins (Admin → Users → Login list exports them).
@@ -63,6 +63,20 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 | `src/lib/excel.ts` | SheetJS export; Staff IDs written as text cells. |
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
+
+## What changed in v2.2
+
+- **Requests with validation** (Requests page, badge = waiting for you):
+  - **New hire** (Add staff, by BM / AM / RM / HR&Admin / HO User) → HO HRM. Shown in a "New hires waiting" box, not counted until validated. Duplicate Staff IDs are flagged; HO HRM can reject or "Add anyway".
+  - **Removal** (mainly "Added by mistake") → HO HRM only.
+  - **Transfer** (BM for own branch, HR&Admin for own Region, HO User) to any office → HR&Admin of the destination Region + head of the destination (BM / AM for an Area Office / RM for a Region Office) + HO HRM. Both Area Managers are told.
+  - **Resignation** → BM, AM, RM above the person (the starter's level and below skipped) + HO HRM. Nobody starts their own; a BM's is started by the AM, HR&Admin or HO; an AM's or RM's by HR&Admin or HO.
+  - Every validation is needed, in any order; a rejection goes to HO HRM, who makes the final call. HO HRM can validate at any time (remaining steps are told "HO HRM validated"). One open transfer / resignation / removal per person.
+  - The starter can cancel until someone else acts. HO HRM's own actions apply at once (recorded as done) and everyone concerned is notified.
+- **Undo** (HO HRM): transfers (also from the Transfers page), resignations, removals, new hires.
+- **Notifications bell** for every login (requests addressed to their post, follows the job); new leave notifies the Area Manager. Maternity leave longer than 16 weeks shows a warning.
+- Date of birth asked for everyone, required for BM / AM / RM / HR&Admin.
+- Requests older than 7 days are flagged on the dashboard.
 
 ## What changed in v2.1
 

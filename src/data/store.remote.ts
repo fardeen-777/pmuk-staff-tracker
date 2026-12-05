@@ -5,8 +5,8 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, Designation, Leave, Office, Region, Resignation, Role, Settings, Staff, Transfer } from './types';
-import { StoreError, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
+import type { Activity, Actor, Area, Designation, Leave, Notice, Office, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
+import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
   type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
 import { guessAbbr } from './designations';
@@ -33,7 +33,8 @@ interface Loaded {
   staff: Staff[];
   transfers: Transfer[];
   leaves: Leave[];
-  resignations?: Resignation[]; // missing until the database is updated to v2.1
+  requests?: StaffRequest[]; // missing until the database is updated to v2.2
+  notices?: Notice[];
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -224,7 +225,8 @@ export async function loadModel(): Promise<Model> {
     staff: d.staff,
     transfers: d.transfers,
     leaves: d.leaves,
-    resignations: d.resignations ?? [],
+    requests: d.requests ?? [],
+    notices: d.notices ?? [],
     designations: d.designations,
     settings: d.settings,
     unread: d.unread,
@@ -270,14 +272,14 @@ const act = async (fn: string, args: Record<string, unknown>) => {
   return r;
 };
 
-export async function addStaff(officeId: string, input: StaffInput): Promise<Staff> {
-  return (await act('api_add_staff', { p_office_id: officeId, p_input: input })) as Staff;
+export async function addStaff(officeId: string, input: StaffInput & { force?: boolean }): Promise<ActResult> {
+  return (await act('api_add_staff', { p_office_id: officeId, p_input: input })) as ActResult;
 }
 export async function updateStaff(ref: string, input: StaffInput): Promise<void> {
   await act('api_update_staff', { p_ref: ref, p_input: input });
 }
-export async function removeStaff(ref: string, r: RemoveInput): Promise<void> {
-  await act('api_remove_staff', { p_ref: ref, p_reason: r.reason, p_note: r.note, p_date: r.effectiveDate || null });
+export async function removeStaff(ref: string, r: RemoveInput): Promise<ActResult> {
+  return (await act('api_remove_staff', { p_ref: ref, p_reason: r.reason, p_note: r.note, p_date: r.effectiveDate || null })) as ActResult;
 }
 export async function restoreStaff(ref: string): Promise<void> {
   await act('api_restore_staff', { p_ref: ref });
@@ -285,8 +287,8 @@ export async function restoreStaff(ref: string): Promise<void> {
 export async function markReviewed(officeId: string): Promise<void> {
   await act('api_mark_reviewed', { p_office_id: officeId });
 }
-export async function transferStaff(i: TransferInput): Promise<void> {
-  await act('api_transfer', { p_input: i });
+export async function transferStaff(i: TransferInput): Promise<ActResult> {
+  return (await act('api_transfer', { p_input: i })) as ActResult;
 }
 export async function saveLeave(i: LeaveInput): Promise<void> {
   await act('api_save_leave', { p_input: i });
@@ -295,14 +297,25 @@ export async function closeLeave(id: string, how: { endOn: string } | 'cancel'):
   await act('api_close_leave', { p_id: id, p_end_on: how === 'cancel' ? null : how.endOn });
 }
 
-export async function applyResignation(i: ResignInput): Promise<void> {
-  await act('api_apply_resignation', { p_input: i });
+export async function applyResignation(i: ResignInput): Promise<ActResult> {
+  return (await act('api_apply_resignation', { p_input: i })) as ActResult;
 }
-export async function validateResignation(id: string, effectiveOn: string): Promise<void> {
-  await act('api_validate_resignation', { p_id: id, p_effective_on: effectiveOn || null });
+
+// ---------------------------------------------------------------- requests (v2.2)
+export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, force?: boolean): Promise<void> {
+  await act('api_request_act', { p_id: id, p_approve: approve, p_note: note, p_effective_on: effectiveOn || null, p_force: !!force });
 }
-export async function withdrawResignation(id: string, note: string): Promise<void> {
-  await act('api_withdraw_resignation', { p_id: id, p_note: note });
+export async function cancelRequest(id: string, note: string): Promise<void> {
+  await act('api_request_cancel', { p_id: id, p_note: note });
+}
+export async function undoRequest(id: string): Promise<void> {
+  await act('api_request_undo', { p_id: id });
+}
+export async function undoTransfer(id: string): Promise<void> {
+  await act('api_undo_transfer', { p_id: id });
+}
+export async function markNoticesRead(): Promise<void> {
+  await act('api_notices_read', {});
 }
 
 // ---------------------------------------------------------------- admin

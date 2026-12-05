@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
+import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
 import { TransferDialog } from '../components/StaffDialogs';
 import { canTransferAny } from '../data/scope';
 import { GLOBAL_ORDER } from '../data/designations';
 import { PROGRAMS, type Transfer } from '../data/types';
-import { firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
+import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 
 /** Full transfer history in scope, with filters by date, place, designation and program. */
@@ -15,6 +16,8 @@ export function TransfersPage() {
   const blank = { from: '', to: '', regionId: '', areaId: '', officeId: '', direction: 'both', designation: '', program: '', q: '', crossRegion: false };
   const [f, setF] = useState(blank);
   const [creating, setCreating] = useState(false);
+  const [undoing, setUndoing] = useState<string | null>(null);
+  const admin = model.me.role === 'Admin';
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
   const match = (t: Transfer, side: 'from' | 'to') => {
@@ -65,9 +68,10 @@ export function TransfersPage() {
     <>
       <PageHead
         title="Transfers"
-        sub={canTransferAny(model.me) ? 'Every transfer in your scope. Transfers are made here or with the Transfer button on a roster.' : 'Every transfer in or out of your offices. Transfers are made by HR&Admin.'}
+        sub={model.me.role === 'Admin' ? 'Every transfer that went through. Yours apply at once; anyone else\'s waits under Requests until validated. Undo puts the person back.'
+          : 'Transfers that went through. Requests still waiting are under Requests.'}
         actions={<>
-          {canTransferAny(model.me) && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="move" /> New transfer</button>}
+          {(canTransferAny(model.me) || model.me.role === 'BM') && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="move" /> New transfer</button>}
           <button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>
         </>}
       />
@@ -152,12 +156,12 @@ export function TransfersPage() {
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr><th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th></tr>
+            <tr><th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th>{admin && <th />}</tr>
           </thead>
           <tbody>
             {rows.map((t) => (
-              <tr key={t.id}>
-                <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}</td>
+              <tr key={t.id} className={cls(t.undoneAt && 'opacity-60')}>
+                <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}{t.undoneAt && <div><span className="chip bg-sunken text-muted">Undone</span></div>}</td>
                 <td className="whitespace-nowrap font-mono text-[13px]">{t.staffId}</td>
                 <td className="min-w-[9rem]">
                   {model.officeById.has(t.toOfficeId) && model.staff.some((s) => s.id === t.staffRef && s.officeId === t.toOfficeId)
@@ -169,10 +173,17 @@ export function TransfersPage() {
                 <td className="min-w-[10rem]">{t.toOfficeName}<div className="text-xs text-muted">{[areaName(t.toAreaId), regionName(t.toRegionId)].filter(Boolean).join(' · ')}</div></td>
                 <td className="min-w-[11rem]">{t.fromDesignation}{t.toDesignation !== t.fromDesignation && <div className="text-xs">→ <span className="font-medium">{t.toDesignation}</span></div>}</td>
                 <td className="whitespace-nowrap text-muted">{t.orderRef}{t.note && <div className="max-w-[12rem] whitespace-normal text-xs">{t.note}</div>}</td>
-                <td className="whitespace-nowrap text-muted">{t.createdBy}<div className="text-xs">{fmtDateTime(t.createdAt)}</div></td>
+                <td className="whitespace-nowrap text-muted">{t.createdBy}<div className="text-xs">{fmtDateTime(t.createdAt)}</div>{t.undoneBy && <div className="text-xs">Undone by {t.undoneBy}</div>}</td>
+                {admin && (
+                  <td className="whitespace-nowrap text-right">
+                    {!t.undoneAt && (undoing === t.id
+                      ? <><button className="btn btn-sm btn-danger" onClick={async () => { if (await act(() => store.undoTransfer(t.id), `Undone. ${t.name} is back at ${t.fromOfficeName}.`)) setUndoing(null); }}>Put back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
+                      : <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(t.id)}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>)}
+                  </td>
+                )}
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={8} className="py-8 text-center text-muted">No transfers match these filters.</td></tr>}
+            {!rows.length && <tr><td colSpan={9} className="py-8 text-center text-muted">No transfers match these filters.</td></tr>}
           </tbody>
         </table>
       </div>

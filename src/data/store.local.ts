@@ -6,8 +6,8 @@
 // ============================================================================
 
 import type {
-  Activity, ActionType, Actor, Area, Change, Designation, Leave, LeaveCategory, LeaveType, Office, Program, Region, Resignation, Role,
-  Settings, Staff, Transfer, User,
+  Activity, ActionType, Actor, Area, Change, Designation, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region, Resignation, Role,
+  Settings, Staff, StaffRequest, Transfer, User,
 } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
 import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } from './backend';
@@ -311,7 +311,8 @@ export interface Model {
   staff: Staff[]; // active + removed, currently in those offices (Staff: only themselves)
   transfers: Transfer[]; // from or to an office in scope
   leaves: Leave[]; // of people in scope, or recorded at an office in scope
-  resignations: Resignation[]; // of people in scope, or applied at an office in scope
+  requests: StaffRequest[]; // requests about people / offices in scope, or that wait for this person
+  notices: Notice[]; // this person's notifications (database mode)
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -352,7 +353,9 @@ export async function loadModel(): Promise<Model> {
     staff,
     transfers: s.transfers.filter((t) => staffIds.has(t.staffRef) || inScope(t.fromOfficeId) || inScope(t.toOfficeId)),
     leaves: s.leaves.filter((l) => staffIds.has(l.staffRef) || inScope(l.officeId)),
-    resignations: s.resignations.filter((r) => staffIds.has(r.staffRef) || inScope(r.officeId)),
+    // browser mode keeps only resignations (validated by the Admin alone); shown in the same shape as database requests
+    requests: s.resignations.filter((r) => staffIds.has(r.staffRef) || inScope(r.officeId)).map(resignAsRequest),
+    notices: [],
     designations: s.designations,
     settings: s.settings,
     unread: admin ? s.activity.filter((x) => !x.readByAdmin).length : 0,
@@ -547,7 +550,10 @@ async function editableOffice(t: TxApi, officeId: string, a: Actor): Promise<Off
   return o;
 }
 
-export async function addStaff(officeId: string, input: StaffInput): Promise<Staff> {
+/** In the database version a non-Admin's hire / transfer / removal / resignation waits as a request (applied: false). */
+export interface ActResult { applied: boolean; requestId?: string; duplicateAt?: string | null }
+
+export async function addStaff(officeId: string, input: StaffInput & { force?: boolean }): Promise<ActResult> {
   const { a, s } = await who();
   const o0 = s.officeById.get(officeId) ?? fail('Office not found.');
   const v = validate(s, o0, input);
@@ -569,7 +575,7 @@ export async function addStaff(officeId: string, input: StaffInput): Promise<Sta
     t.put('activity', x);
     return [x.id];
   });
-  return rec;
+  return { applied: true };
 }
 
 const FIELD_LABEL: Record<keyof StaffInput, string> = {
@@ -610,7 +616,7 @@ export interface RemoveInput {
   effectiveDate: string;
 }
 
-export async function removeStaff(ref: string, r: RemoveInput): Promise<void> {
+export async function removeStaff(ref: string, r: RemoveInput): Promise<ActResult> {
   const { a, s } = await who();
   if (!r.reason) fail('Choose a reason.');
   if (r.reason === 'Resigned') fail('Use the Resign button for resignations. HO HRM validates them.');
@@ -634,6 +640,7 @@ export async function removeStaff(ref: string, r: RemoveInput): Promise<void> {
     t.put('activity', x);
     return [x.id];
   });
+  return { applied: true };
 }
 
 export async function restoreStaff(ref: string): Promise<void> {
@@ -677,7 +684,7 @@ export interface TransferInput {
   note: string;
 }
 
-export async function transferStaff(i: TransferInput): Promise<void> {
+export async function transferStaff(i: TransferInput): Promise<ActResult> {
   const { a, s } = await who();
   if (!i.toOfficeId) fail('Choose the new office.');
   if (!i.toDesignation) fail('Choose the designation at the new office.');
@@ -713,6 +720,7 @@ export async function transferStaff(i: TransferInput): Promise<void> {
     t.put('activity', x);
     return [x.id];
   });
+  return { applied: true };
 }
 
 // ---------------------------------------------------------------- leave
@@ -806,12 +814,13 @@ export interface ResignInput {
   staffRef: string;
   reason: string;
   appliedOn: string; // yyyy-mm-dd
+  effectiveOn?: string; // HO HRM's own resignations apply at once from this date
 }
 
 export const resignText = (r: Pick<Resignation, 'appliedOn'>) => `Resignation applied on ${fmtDate(r.appliedOn)}`;
 
 /** BM, AM, RM, HO User or Admin records a resignation application. The person stays on the roster until validated. */
-export async function applyResignation(i: ResignInput): Promise<void> {
+export async function applyResignation(i: ResignInput): Promise<ActResult> {
   const { a, s } = await who();
   const reason = i.reason.trim();
   if (!reason) fail('Write the reason for the resignation.');
@@ -835,10 +844,11 @@ export async function applyResignation(i: ResignInput): Promise<void> {
     t.put('activity', x);
     return [x.id];
   });
+  return { applied: false };
 }
 
 /** Admin: accept the resignation. The person leaves the roster (Removed, reason Resigned) from the effective date. */
-export async function validateResignation(id: string, effectiveOn: string): Promise<void> {
+async function validateResignation(id: string, effectiveOn: string): Promise<void> {
   const { a, s } = await requireAdmin();
   if (!effectiveOn) fail('Choose the date the person leaves (last working day).');
   await write(['offices', 'staff', 'resignations', 'activity'], async (t) => {
@@ -866,7 +876,7 @@ export async function validateResignation(id: string, effectiveOn: string): Prom
 }
 
 /** Withdraw an application that is still waiting (the person stays). Admin, HO User or the office's manager. */
-export async function withdrawResignation(id: string, note: string): Promise<void> {
+async function withdrawResignation(id: string, note: string): Promise<void> {
   const { a, s } = await who();
   await write(['offices', 'staff', 'resignations', 'activity'], async (t) => {
     const r = (await t.get<Resignation>('resignations', id)) ?? fail('Resignation not found.');
@@ -880,6 +890,34 @@ export async function withdrawResignation(id: string, note: string): Promise<voi
     return [x.id];
   });
 }
+
+function resignAsRequest(r: Resignation): StaffRequest {
+  const st = r.status === 'Pending' ? 'Waiting' : r.status === 'Validated' ? 'Approved' : 'Superseded';
+  return {
+    id: r.id, kind: 'RESIGN', status: r.status === 'Pending' ? 'Pending' : r.status === 'Validated' ? 'Approved' : 'Cancelled',
+    staffRef: r.staffRef, staffId: r.staffId, name: r.name, designation: r.designation, program: r.program,
+    officeId: r.officeId, officeName: r.officeName, toOfficeId: null, toOfficeName: null,
+    payload: { reason: r.reason, appliedOn: r.appliedOn, effectiveOn: r.effectiveOn },
+    steps: [{ role: 'Admin', scope: null, label: 'HO HRM', status: st, by: r.decidedBy ?? undefined, at: r.decidedAt ?? undefined, note: r.decisionNote }],
+    createdBy: r.createdBy, createdByUser: null, createdAt: r.createdAt, decidedBy: r.decidedBy, decidedAt: r.decidedAt,
+    decisionNote: r.decisionNote, resultRef: r.status === 'Validated' ? r.staffRef : null, undoneBy: null, undoneAt: null,
+  };
+}
+
+/** Approve / reject. Browser mode: resignations only (HO HRM validates; a rejection withdraws it). */
+export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, _force?: boolean): Promise<void> {
+  if (approve) return validateResignation(id, effectiveOn ?? '');
+  if (!note.trim()) fail('Write why you reject it.');
+  return withdrawResignation(id, note);
+}
+export const cancelRequest = (id: string, note: string): Promise<void> => withdrawResignation(id, note);
+export async function undoRequest(_id: string): Promise<void> {
+  fail('Undo works in the database version.');
+}
+export async function undoTransfer(_id: string): Promise<void> {
+  fail('Undo works in the database version.');
+}
+export async function markNoticesRead(): Promise<void> { /* browser mode has no notifications */ }
 
 // ---------------------------------------------------------------- admin: users
 const requireAdmin = async () => {

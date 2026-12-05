@@ -12,14 +12,14 @@ export type OfficeType = 'Region Office' | 'Area Office' | 'Branch';
 export type Program = 'PME' | 'PMF' | 'Common';
 export type DesignationLevel = 'Region' | 'Area' | 'Branch';
 export type StaffStatus = 'Active' | 'Removed';
-/** Resignations go through the Resign button and the Admin's validation; they set the reason "Resigned". */
-export type RemoveReason = 'Terminated' | 'Retired' | 'Deceased' | 'Other';
+/** Resignations go through the Resign button and set the reason "Resigned". Remove is mostly for "Added by mistake". */
+export type RemoveReason = 'Added by mistake' | 'Terminated' | 'Retired' | 'Deceased' | 'Other';
 export type ResignStatus = 'Pending' | 'Validated' | 'Withdrawn';
 export type LeaveType = 'Paid' | 'Unpaid';
 export type LeaveCategory = 'Maternity leave' | 'Accident' | 'Others';
 export type ActionType =
   | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
-  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD';
+  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD' | 'REQUEST';
 
 export interface Region { id: string; name: string }
 export interface Area { id: string; name: string; regionId: string }
@@ -81,6 +81,8 @@ export interface Transfer {
   createdAt: string;
   createdBy: string;
   createdByRole: Role;
+  undoneAt?: string | null; // HO HRM put the person back
+  undoneBy?: string | null;
 }
 
 export interface Leave {
@@ -106,7 +108,58 @@ export interface Leave {
   updatedBy: string;
 }
 
-/** A resignation application. The person stays on the roster until the Admin validates it. */
+// ---------------------------------------------------------------- requests (v2.2)
+export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE';
+export type RequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled' | 'Undone';
+export type StepStatus = 'Waiting' | 'Approved' | 'Rejected' | 'Superseded';
+/** One validation a request needs: from whoever holds `role` at `scope` (BM → office, AM → area, RM / HR&Admin → region). */
+export interface RequestStep {
+  role: Role;
+  scope: string | null;
+  label: string;
+  status: StepStatus;
+  missing?: boolean; // nobody holds this role there (e.g. a branch without a BM)
+  by?: string;
+  byUser?: string;
+  at?: string;
+  note?: string;
+  auto?: boolean; // the starter covers this step themselves
+}
+/** New hire, transfer, resignation or removal waiting for validation (or finished). HO HRM's own actions are recorded as approved requests. */
+export interface StaffRequest {
+  id: string;
+  kind: RequestKind;
+  status: RequestStatus;
+  staffRef: string | null; // null for a new hire until it is validated
+  staffId: string;
+  name: string;
+  designation: string;
+  program: Program | '';
+  officeId: string;
+  officeName: string;
+  toOfficeId: string | null;
+  toOfficeName: string | null;
+  payload: Record<string, string | null | undefined>;
+  steps: RequestStep[];
+  createdBy: string;
+  createdByUser: string | null;
+  createdAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string;
+  resultRef: string | null;
+  undoneBy: string | null;
+  undoneAt: string | null;
+}
+export interface Notice {
+  id: number;
+  createdAt: string;
+  requestId: string | null;
+  text: string;
+  read: boolean;
+}
+
+/** A resignation application (browser mode only; the database keeps them as requests). */
 export interface Resignation {
   id: string;
   staffRef: string;
@@ -204,7 +257,7 @@ export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
 };
 
 export const PROGRAMS: Program[] = ['PME', 'PMF', 'Common'];
-export const REMOVE_REASONS: RemoveReason[] = ['Terminated', 'Retired', 'Deceased', 'Other'];
+export const REMOVE_REASONS: RemoveReason[] = ['Added by mistake', 'Terminated', 'Retired', 'Deceased', 'Other'];
 export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
 export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];
 

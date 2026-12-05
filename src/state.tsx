@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as store from './data/store';
-import type { Activity } from './data/types';
+import type { Activity, RequestKind } from './data/types';
 
 export type SummaryTab = 'region' | 'area' | 'office' | 'designation';
 export type AdminTab = 'users' | 'offices' | 'designations' | 'data';
@@ -13,6 +13,7 @@ export type Route =
   | { page: 'leave' }
   | { page: 'transfers' }
   | { page: 'resign' }
+  | { page: 'requests'; kind?: RequestKind }
   | { page: 'admin'; tab: AdminTab };
 
 // Hash names use only ASCII letters, digits and hyphens.
@@ -27,7 +28,10 @@ export function parseHash(h: string): Route {
   if (s === 'activity') return { page: 'activity' };
   if (s === 'leave') return { page: 'leave' };
   if (s === 'transfers') return { page: 'transfers' };
-  if (s === 'resign') return { page: 'resign' };
+  if (s === 'resign') return { page: 'requests', kind: 'RESIGN' };
+  if (s === 'requests') return { page: 'requests' };
+  const rk = s.match(/^requests-(hire|transfer|resign|remove)$/);
+  if (rk) return { page: 'requests', kind: rk[1].toUpperCase() as RequestKind };
   if (s.startsWith('admin')) {
     const tab = s.slice(6) as AdminTab;
     return { page: 'admin', tab: ['users', 'offices', 'designations', 'data'].includes(tab) ? tab : 'users' };
@@ -43,7 +47,8 @@ export function toHash(r: Route): string {
     case 'activity': return 'activity';
     case 'leave': return 'leave';
     case 'transfers': return 'transfers';
-    case 'resign': return 'resign';
+    case 'resign': return 'requests-resign';
+    case 'requests': return r.kind ? `requests-${r.kind.toLowerCase()}` : 'requests';
     case 'admin': return 'admin-' + r.tab;
   }
 }
@@ -87,10 +92,12 @@ export function useApp(): Ctx {
 export function useAction() {
   const { toast } = useApp();
   return useCallback(
-    async (fn: () => Promise<unknown>, okText?: ReactNode): Promise<boolean> => {
+    // okText may be a function of the result, e.g. "sent for validation" vs "done"
+    async <T,>(fn: () => Promise<T>, okText?: ReactNode | ((result: T) => ReactNode)): Promise<boolean> => {
       try {
-        await fn();
-        if (okText) toast(okText, 'ok');
+        const res = await fn();
+        const text = typeof okText === 'function' ? (okText as (r: T) => ReactNode)(res) : okText;
+        if (text) toast(text, 'ok');
         return true;
       } catch (e) {
         toast((e as Error).message || 'Something went wrong.', 'error');

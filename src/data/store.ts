@@ -11,7 +11,7 @@ import { REMOTE } from '../config';
 
 export { StoreError, leaveText, resignText } from './store.local';
 export type {
-  ActivityFilter, ImportResult, LeaveInput, LoginListRow, ManualUserInput, Model, RemoveInput, ResignInput, SearchResult, StaffInput,
+  ActResult, ActivityFilter, ImportResult, LeaveInput, LoginListRow, ManualUserInput, Model, RemoveInput, ResignInput, SearchResult, StaffInput,
   StoreEvent, TransferInput, UserRow,
 } from './store.local';
 
@@ -47,8 +47,11 @@ export const transferStaff = fwd('transferStaff');
 export const saveLeave = fwd('saveLeave');
 export const closeLeave = fwd('closeLeave');
 export const applyResignation = fwd('applyResignation');
-export const validateResignation = fwd('validateResignation');
-export const withdrawResignation = fwd('withdrawResignation');
+export const actOnRequest = fwd('actOnRequest');
+export const cancelRequest = fwd('cancelRequest');
+export const undoRequest = fwd('undoRequest');
+export const undoTransfer = fwd('undoTransfer');
+export const markNoticesRead = fwd('markNoticesRead');
 export const listUsers = fwd('listUsers');
 export const saveManualUser = fwd('saveManualUser');
 export const updateLogin = fwd('updateLogin');

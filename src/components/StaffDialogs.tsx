@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Modal, Notice, ProgramChip } from './ui';
-import { canEditRoster, canTransfer } from '../data/scope';
-import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, type Leave, type LeaveCategory, type LeaveType, type Office, type Resignation, type Staff } from '../data/types';
+import { canEditRoster, canStartTransfer } from '../data/scope';
+import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, type Leave, type LeaveCategory, type LeaveType, type Office, type Staff, type StaffRequest } from '../data/types';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { leaveDays, leaveStatus, leaveText, resignText } from '../lib/leave';
+import { KIND_LABEL, requestWhat } from '../lib/requests';
 import { sortOffices } from '../lib/stats';
 
 // ------------------------------------------------------------------ office picker (type to narrow, grouped by Region)
@@ -33,6 +34,7 @@ export function OfficeSelect({ id, value, onChange, offices, placeholder = 'Choo
 }
 
 // ------------------------------------------------------------------ leave
+const MATERNITY_DAYS = 112; // 16 weeks
 const STATUS_CHIP: Record<string, string> = {
   'On leave now': 'bg-warn-soft text-warn',
   Upcoming: 'bg-pme/10 text-pme',
@@ -66,7 +68,7 @@ export function LeaveDialog({ staff, edit, onClose }: { staff: Staff; edit?: Lea
     setBusy(true);
     const ok = await act(
       () => store.saveLeave({ id: editing?.id, staffRef: staff.id, ...v }),
-      editing ? 'Leave updated.' : `Leave recorded for ${staff.name}. HO HRM has been notified.`,
+      editing ? 'Leave updated.' : `Leave recorded for ${staff.name}. The Area Manager has been notified.`,
     );
     setBusy(false);
     if (ok) onClose();
@@ -115,6 +117,9 @@ export function LeaveDialog({ staff, edit, onClose }: { staff: Staff; edit?: Lea
                 <input id="lv-note" className="input" value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder={v.category === 'Others' ? 'Reason for leave' : ''} />
               </Field>
             </div>
+            {v.category === 'Maternity leave' && days > MATERNITY_DAYS && (
+              <div className="mt-2"><Notice>That is {days} days: longer than the usual 16 weeks ({MATERNITY_DAYS} days) of maternity leave. Check the dates; you can still save it.</Notice></div>
+            )}
             {v.from && v.to && v.to >= v.from && (
               <p className="mt-2 text-sm">Remarks will show: <span className="font-medium text-warn">{leaveText({ from: v.from, to: v.to })}</span></p>
             )}
@@ -193,10 +198,12 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
     if (!t) return [];
     return model.staff
       .filter((x) => x.status === 'Active' && (x.staffId.includes(t) || x.name.toLowerCase().includes(t)))
-      .filter((x) => { const o = model.allOfficeById.get(x.officeId); return o && canTransfer(me, o); })
+      .filter((x) => { const o = model.allOfficeById.get(x.officeId); return o && canStartTransfer(me, o, x); })
       .slice(0, 8);
   }, [q, model, me]);
-  const targets = from ? model.offices.filter((o) => o.id !== from.id && o.isActive && canTransfer(me, from, o)) : [];
+  // any active office in the country can be the destination; its HR&Admin and head validate the request
+  const targets = from ? [...model.allOfficeById.values()].filter((o) => o.id !== from.id && o.isActive) : [];
+  const direct = me.role === 'Admin';
   const [to, setTo] = useState('');
   const toOffice = model.allOfficeById.get(to);
   const opts = toOffice ? model.designations.filter((d) => d.level === OFFICE_LEVEL[toOffice.type] && !d.retired).sort((a, z) => a.order - z.order).map((d) => d.name) : [];
@@ -211,9 +218,13 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
 
   const go = async () => {
     if (!staff) return;
-    if (await act(() => store.transferStaff({ staffRef: staff.id, toOfficeId: to, toDesignation: desig, effectiveDate: date, orderRef, note }), `${staff.name} transferred to ${model.label(toOffice)}.`)) onClose();
+    if (await act(() => store.transferStaff({ staffRef: staff.id, toOfficeId: to, toDesignation: desig, effectiveDate: date, orderRef, note }),
+      (res) => res.applied ? `${staff.name} transferred to ${model.label(toOffice)}.` : `Transfer request sent. ${staff.name} moves once it is validated.`)) onClose();
   };
-  const scopeNote = me.role === 'HRA' && me.regionId ? `You can transfer between offices of ${model.regionById.get(me.regionId)?.name}. Transfers to another Region are made by HO HRM.` : null;
+  const head = toOffice ? (toOffice.type === 'Branch' ? 'Branch Manager' : toOffice.type === 'Area Office' ? 'Area Manager' : 'Regional Manager') : '';
+  const scopeNote = !direct && toOffice
+    ? `This sends a request. ${staff?.name ?? 'The person'} stays here until the HR&Admin of ${model.regionById.get(toOffice.regionId)?.name}, the ${head} of ${model.label(toOffice)} and HO HRM validate it. Both Area Managers are told.`
+    : !direct ? 'Choose the destination: any office in any Region.' : null;
 
   return (
     <Modal
@@ -221,7 +232,7 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!staff || !to || !desig || !date} onClick={go}>Transfer</button>
+        <button className="btn btn-primary" disabled={!staff || !to || !desig || !date} onClick={go}>{direct ? 'Transfer' : 'Send request'}</button>
       </>}
     >
       <div className="space-y-3">
@@ -255,10 +266,9 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
             Now: <span className="text-ink">{staff.designation}</span> at <span className="text-ink">{model.label(from)}</span>. The person moves with their record, leave history and login; the old office keeps a “Transferred” entry.
           </p>
         )}
-        {scopeNote && <Notice kind="info">{scopeNote}</Notice>}
         {staff && (
           <>
-            <Field label="To office" htmlFor="tr-office">
+            <Field label="Destination office" htmlFor="tr-office">
               <OfficeSelect id="tr-office" value={to} onChange={setTo} offices={targets} />
             </Field>
             <Field label="Designation at the new office" htmlFor="tr-desig">
@@ -278,6 +288,7 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
             <Field label="Note (optional)" htmlFor="tr-note">
               <input id="tr-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. On promotion, on request" />
             </Field>
+            {scopeNote && <Notice kind="info">{scopeNote}</Notice>}
           </>
         )}
       </div>
@@ -286,29 +297,24 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
 }
 
 // ------------------------------------------------------------------ resignation
-const RESIGN_CHIP: Record<Resignation['status'], string> = {
-  Pending: 'bg-warn-soft text-warn',
-  Validated: 'bg-danger-soft text-danger',
-  Withdrawn: 'bg-sunken text-muted',
-};
-export function ResignStatusChip({ r }: { r: Resignation }) {
-  return <span className={cls('chip whitespace-nowrap', RESIGN_CHIP[r.status])}>{r.status === 'Pending' ? 'Waiting for HO' : r.status}</span>;
-}
-
-/** Record a resignation application. The person stays on the roster until HO HRM validates it. */
+/** Start a resignation. HO HRM's applies at once (with the leaving date); everyone else's goes up the line for validation. */
 export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => void }) {
   const { model } = useApp();
   const act = useAction();
+  const direct = model.me.role === 'Admin';
   const [reason, setReason] = useState('');
   const [appliedOn, setApplied] = useState(todayYmd());
+  const [leaves, setLeaves] = useState(todayYmd());
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
-  const err = !reason.trim() ? 'Write the reason.' : !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.' : '';
+  const err = !reason.trim() ? 'Write the reason.' : !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
+    : direct && (!leaves || leaves < appliedOn) ? 'The leaving date cannot be before the application date.' : '';
   const go = async () => {
     setTouched(true);
     if (err) return;
     setBusy(true);
-    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn }), `Resignation recorded for ${staff.name}. HO HRM will validate it.`);
+    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn, effectiveOn: direct ? leaves : undefined }),
+      (res) => res.applied ? `${staff.name} resigned; leaves the roster from ${fmtDate(leaves)}. Everyone concerned is notified.` : `Resignation sent for validation. ${staff.name} stays on the roster until HO HRM validates.`);
     setBusy(false);
     if (ok) onClose();
   };
@@ -318,69 +324,90 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-danger" disabled={busy} onClick={go}>Record resignation</button>
+        <button className="btn btn-danger" disabled={busy} onClick={go}>{direct ? 'Resign now' : 'Send for validation'}</button>
       </>}
     >
       <div className="space-y-3">
         <p className="text-sm text-muted">
           <span className="font-mono">{staff.staffId}</span> · {staff.designation} · <ProgramChip p={staff.program} /> · {model.label(staff.officeId)}
         </p>
-        <Notice kind="info">{staff.name} stays on this roster until HO HRM validates the resignation. Until then the remarks show “{resignText({ appliedOn: appliedOn || todayYmd() })}”.</Notice>
+        {!direct && <Notice kind="info">{staff.name} stays on this roster while the managers above and HO HRM validate. Until then the remarks show “{resignText({ appliedOn: appliedOn || todayYmd() })}”.</Notice>}
         <Field label="Reason" htmlFor="rs-reason" error={touched && !reason.trim() ? 'Write the reason.' : undefined}>
           <textarea id="rs-reason" className="input min-h-[72px]" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Personal reasons, higher studies, new job" />
         </Field>
-        <Field label="Application date" htmlFor="rs-date" error={touched && err && reason.trim() ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
-          <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
-        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Application date" htmlFor="rs-date" error={touched && err && reason.trim() && !err.startsWith('The leaving') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
+            <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
+          </Field>
+          {direct && (
+            <Field label="Leaves from (last working day)" htmlFor="rs-leaves" error={touched && err.startsWith('The leaving') ? err : undefined} hint={leaves ? fmtDate(leaves) : undefined}>
+              <input id="rs-leaves" type="date" className="input" min={appliedOn} value={leaves} onChange={(e) => setLeaves(e.target.value)} />
+            </Field>
+          )}
+        </div>
       </div>
     </Modal>
   );
 }
 
-/** Admin: validate (the person leaves the roster) or withdraw. Editors of the office can withdraw. */
-export function ResignDecision({ r, mode, onClose }: { r: Resignation; mode: 'validate' | 'withdraw'; onClose: () => void }) {
-  const { model } = useApp();
+// ------------------------------------------------------------------ requests: approve / reject / cancel / undo
+export type DecisionMode = 'approve' | 'reject' | 'cancel' | 'undo';
+export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: DecisionMode; onClose: () => void }) {
   const act = useAction();
-  const [date, setDate] = useState(todayYmd() < r.appliedOn ? r.appliedOn : todayYmd());
+  const { model } = useApp();
+  const admin = model.me.role === 'Admin';
   const [note, setNote] = useState('');
+  const [date, setDate] = useState(r.payload.effectiveOn || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd()));
+  const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
-  const staff = model.staff.find((s) => s.id === r.staffRef);
+  const needsDate = admin && mode === 'approve' && r.kind === 'RESIGN';
+  const dup = admin && mode === 'approve' && r.kind === 'HIRE' && !!r.payload.duplicateAt;
+  const title = { approve: admin ? 'Validate' : 'Approve', reject: 'Reject', cancel: 'Cancel request', undo: 'Undo' }[mode];
   const go = async () => {
     setBusy(true);
-    const ok = mode === 'validate'
-      ? await act(() => store.validateResignation(r.id, date), `${r.name} validated. Removed from ${staff ? model.label(staff.officeId) : r.officeName} as Resigned.`)
-      : await act(() => store.withdrawResignation(r.id, note), `Resignation of ${r.name} withdrawn. They stay on the roster.`);
+    const ok = await act(
+      () => mode === 'approve' ? store.actOnRequest(r.id, true, note, needsDate ? date : undefined, force)
+        : mode === 'reject' ? store.actOnRequest(r.id, false, note)
+        : mode === 'cancel' ? store.cancelRequest(r.id, note)
+        : store.undoRequest(r.id),
+      mode === 'approve' ? (admin ? `Validated: ${KIND_LABEL[r.kind].toLowerCase()} of ${r.name} is done.` : 'Your approval is recorded.')
+        : mode === 'reject' ? 'Rejected. HO HRM makes the final call.' : mode === 'cancel' ? 'Request cancelled.' : `Undone. ${r.name} is back where they were.`,
+    );
     setBusy(false);
     if (ok) onClose();
   };
   return (
     <Modal
-      title={mode === 'validate' ? `Validate resignation — ${r.name}` : `Withdraw resignation — ${r.name}`}
+      title={`${title} — ${KIND_LABEL[r.kind].toLowerCase()} of ${r.name}`}
       onClose={onClose}
       footer={<>
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className={cls('btn', mode === 'validate' ? 'btn-danger' : 'btn-primary')} disabled={busy || (mode === 'validate' && !date)} onClick={go}>
-          {mode === 'validate' ? 'Validate and remove' : 'Withdraw'}
+        <button className="btn" onClick={onClose}>Back</button>
+        <button className={cls('btn', mode === 'approve' ? 'btn-primary' : 'btn-danger')} disabled={busy || (mode === 'reject' && !note.trim()) || (needsDate && !date) || (dup && !force)} onClick={go}>
+          {mode === 'approve' && dup ? 'Add anyway' : title}
         </button>
       </>}
     >
       <div className="space-y-3 text-sm">
-        <p className="text-muted"><span className="font-mono">{r.staffId}</span> · {r.designation} · {staff ? model.label(staff.officeId) : r.officeName}</p>
-        <p>{resignText(r)} · <span className="text-muted">{r.reason}</span> · recorded by {r.createdBy}</p>
-        {mode === 'validate' ? (
+        <p><span className="font-mono">{r.staffId}</span> · {r.name} · {r.designation}</p>
+        <p className="text-muted">{requestWhat(r)} · started by {r.createdBy}</p>
+        {mode === 'approve' && admin && <Notice kind="info">Your validation finishes it, even if some steps are still waiting or rejected. They are all told.</Notice>}
+        {mode === 'reject' && !admin && <Notice kind="info">HO HRM sees your rejection and makes the final call.</Notice>}
+        {mode === 'undo' && <Notice>This reverses it: {r.kind === 'TRANSFER' ? `${r.name} goes back to ${r.officeName} as ${r.payload.fromDesignation}` : r.kind === 'HIRE' ? `${r.name} is removed as “Added by mistake”` : `${r.name} comes back on the roster`}. Everyone concerned is told.</Notice>}
+        {dup && (
           <>
-            <p>{r.name} leaves the roster from the date below: the record moves to the office's Removed tab (reason Resigned) and stays on the Resign list.</p>
-            <Field label="Leaves from (last working day)" htmlFor="rd-date" hint={date ? fmtDate(date) : undefined}>
-              <input id="rd-date" type="date" className="input" min={r.appliedOn} value={date} onChange={(e) => setDate(e.target.value)} />
-            </Field>
+            <Notice>Staff ID {r.staffId} is already active at {r.payload.duplicateAt}. If the person moved, reject this and use Transfer.</Notice>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} className="h-4 w-4" /> It is a different person; add a second record with this ID</label>
           </>
-        ) : (
-          <>
-            <p>{r.name} stays on the roster. The application stays on the Resign list as Withdrawn.</p>
-            <Field label="Note (optional)" htmlFor="rd-note">
-              <input id="rd-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Changed their mind" />
-            </Field>
-          </>
+        )}
+        {needsDate && (
+          <Field label="Leaves from (last working day)" htmlFor="rq-date" hint={date ? fmtDate(date) : undefined}>
+            <input id="rq-date" type="date" className="input" min={r.payload.appliedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+        )}
+        {mode !== 'undo' && (
+          <Field label={mode === 'reject' ? 'Why? (required)' : 'Note (optional)'} htmlFor="rq-note">
+            <input id="rq-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
         )}
       </div>
     </Modal>

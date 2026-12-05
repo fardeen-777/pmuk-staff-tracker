@@ -17,13 +17,14 @@ const VERB: Record<Activity['action'], string> = {
   SETTINGS: 'changed settings',
   RESIGN: 'updated the resignation of',
   PASSWORD: 'changed their password',
+  REQUEST: 'updated a request:',
 };
 
 const TAG: Record<Activity['action'], string> = {
   ADD: 'bg-ok/10 text-ok', EDIT: 'bg-pme/10 text-pme', REMOVE: 'bg-danger-soft text-danger', RESTORE: 'bg-ok/10 text-ok', TRANSFER: 'bg-pme/10 text-pme', LEAVE: 'bg-warn-soft text-warn',
   REVIEWED: 'bg-brand-soft text-brand', LOGIN: 'bg-sunken text-muted', USER_ADMIN: 'bg-warn-soft text-warn',
   IMPORT: 'bg-warn-soft text-warn', OFFICE_ADMIN: 'bg-warn-soft text-warn', SETTINGS: 'bg-warn-soft text-warn',
-  RESIGN: 'bg-danger-soft text-danger', PASSWORD: 'bg-sunken text-muted',
+  RESIGN: 'bg-danger-soft text-danger', PASSWORD: 'bg-sunken text-muted', REQUEST: 'bg-warn-soft text-warn',
 };
 
 const q = (s: string) => (s === '' ? '""' : `"${s}"`);

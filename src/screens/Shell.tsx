@@ -5,11 +5,12 @@ import { S } from '../strings';
 import { Field, Icon, Modal, ThemeToggle } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import { Mark } from './Login';
-import { cls } from '../lib/util';
+import { cls, fmtDateTime } from '../lib/util';
 import { ROLE_LABEL, type Activity } from '../data/types';
 import { LeavePage } from './LeavePage';
 import { TransfersPage } from './TransfersPage';
-import { ResignPage } from './ResignPage';
+import { RequestsPage } from './RequestsPage';
+import { waitingForMe } from '../lib/requests';
 import { Home } from './Home';
 import { OfficePage } from './OfficePage';
 import { SearchPage, useSearch, SearchResults } from './Search';
@@ -33,7 +34,7 @@ export function Shell() {
           : me.regionId ? model.regionById.get(me.regionId)?.name
             : 'All Regions';
   const manager = me.role === 'Admin' || me.role === 'HO' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
-  const pendingResign = model.resignations.filter((r) => r.status === 'Pending').length;
+  const waiting = waitingForMe(me, model.requests).length;
 
   // live notification toast for the Admin
   const seen = useRef(0);
@@ -50,7 +51,7 @@ export function Shell() {
     { label: S.navSummaries, route: { page: 'summary', tab: 'region' }, show: manager, match: (r) => r.page === 'summary' },
     { label: 'Leave', route: { page: 'leave' }, show: true, match: (r) => r.page === 'leave' },
     { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
-    { label: 'Resign', badge: me.role === 'Admin' ? pendingResign : 0, route: { page: 'resign' }, show: me.role !== 'HRA', match: (r) => r.page === 'resign' },
+    { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' || r.page === 'resign' },
     { label: S.navActivity, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
     { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin' },
@@ -81,7 +82,7 @@ export function Shell() {
                 <Icon name="search" />
               </button>
             )}
-            {me.role === 'Admin' && <Bell />}
+            {me.role === 'Admin' ? <Bell /> : <NoticeBell />}
             <div className="hidden min-w-0 max-w-[11rem] text-right leading-tight sm:block">
               <div className="truncate text-sm font-medium">{me.fullName}</div>
               <div className="truncate text-xs text-muted">{ROLE_LABEL[me.role]} · {scope}</div>
@@ -152,7 +153,8 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'activity' && manager && r !== 'HO') return <ActivityPage />;
   if (route.page === 'leave') return <LeavePage />;
   if (route.page === 'transfers') return <TransfersPage />;
-  if (route.page === 'resign' && r !== 'HRA') return <ResignPage />;
+  if (route.page === 'resign') return <RequestsPage key="resign" kind="RESIGN" />;
+  if (route.page === 'requests') return <RequestsPage key={route.kind ?? 'all'} kind={route.kind} />;
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
   if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;
   return <Home />;
@@ -231,6 +233,53 @@ function Bell() {
           </div>
           <div className="border-t border-line px-3 py-2">
             <button className="link text-sm" onClick={() => { setOpen(false); nav({ page: 'activity' }); }}>{S.viewAllActivity}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Everyone but the Admin: requests and leave addressed to them (their job, so it follows whoever holds it). */
+function NoticeBell() {
+  const { model, nav } = useApp();
+  const act = useAction();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const unread = model.notices.filter((n) => !n.read).length;
+  useEffect(() => {
+    const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener('mousedown', h);
+    return () => document.removeEventListener('mousedown', h);
+  }, []);
+  return (
+    <div ref={box} className="relative">
+      <button className="btn btn-ghost btn-sm relative" onClick={() => setOpen((o) => !o)} aria-label={`${S.notifications}: ${unread} unread`}>
+        <Icon name="bell" />
+        {unread > 0 && (
+          <span className="num absolute -right-0.5 -top-0.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-[18px] text-white">{unread > 99 ? '99+' : unread}</span>
+        )}
+      </button>
+      {open && (
+        <div className="fixed inset-x-2 top-14 z-50 rounded-lg border border-line bg-surface shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-[26rem]">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <div className="font-display font-semibold">{S.notifications}</div>
+            <button className="btn btn-sm" disabled={!unread} onClick={() => act(() => store.markNoticesRead())}>{S.markAllRead}</button>
+          </div>
+          <ul className="max-h-[60vh] divide-y divide-line overflow-y-auto px-3">
+            {model.notices.length === 0 ? (
+              <li className="py-6 text-center text-sm text-muted">{S.noNotifications}</li>
+            ) : model.notices.map((n) => (
+              <li key={n.id} className="py-2 text-sm">
+                <button className="w-full text-left" onClick={() => { setOpen(false); if (n.requestId) nav({ page: 'requests' }); else nav({ page: 'leave' }); }}>
+                  <span className={cls(!n.read && 'font-medium')}>{!n.read && <span className="mr-1 inline-block h-2 w-2 rounded-full bg-danger align-middle" aria-label="unread" />}{n.text}</span>
+                  <span className="block text-xs text-muted">{fmtDateTime(n.createdAt)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="border-t border-line px-3 py-2">
+            <button className="link text-sm" onClick={() => { setOpen(false); nav({ page: 'requests' }); }}>Open Requests</button>
           </div>
         </div>
       )}
