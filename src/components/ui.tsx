@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Program } from '../data/types';
 import { cls } from '../lib/util';
-import { currentPalette, currentTheme, PALETTES, setPalette, setTheme, type Palette, type Theme } from '../lib/theme';
+import { currentPalette, currentStyle, currentTheme, PALETTES, setPalette, setStyle, setTheme, STYLES, type Palette, type Style, type Theme } from '../lib/theme';
 
 // ---------- icons (inline, stroke uses currentColor) ----------
 const paths: Record<string, ReactNode> = {
@@ -180,10 +180,11 @@ export function ThemeToggle({ className }: { className?: string }) {
   );
 }
 
-/** Colour palette picker (Paddy green, Neel indigo, Slate, High contrast). Works with the light / dark button. */
+/** Look picker: style (Standard, Clear, Enterprise) and, for Standard, the colour palette. Works with the light / dark button. */
 export function PalettePicker({ className }: { className?: string }) {
   const [open, setOpen] = useState(false);
   const [p, setP] = useState<Palette>(currentPalette);
+  const [st, setSt] = useState<Style>(currentStyle);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -193,29 +194,39 @@ export function PalettePicker({ className }: { className?: string }) {
     document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
   }, [open]);
+  const row = (on: boolean, onClick: () => void, swatch: ReactNode, name: string, hint: string, key: string) => (
+    <button key={key} role="radio" aria-checked={on} onClick={onClick}
+      className={cls('flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left', on ? 'bg-brand-soft' : 'hover:bg-sunken')}>
+      {swatch}
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{name}</span>
+        <span className="block text-xs text-muted">{hint}</span>
+      </span>
+      {on && <Icon name="check" className="h-4 w-4 text-brand" />}
+    </button>
+  );
+  const STYLE_SWATCH: Record<Style, [string, string, string]> = {
+    standard: ['#16654E', '#F5F7F3', '8px'], clear: ['#0B0C0C', '#1D70B8', '0'], enterprise: ['#161616', '#0F62FE', '0'],
+  };
   return (
     <div ref={box} className={cls('relative', className)}>
-      <button className="btn btn-ghost btn-sm" onClick={() => setOpen((o) => !o)} title="Colours" aria-label="Colours" aria-expanded={open}>
+      <button className="btn btn-ghost btn-sm" onClick={() => setOpen((o) => !o)} title="Look" aria-label="Look and colours" aria-expanded={open}>
         <Icon name="palette" />
       </button>
       {open && (
-        <div role="radiogroup" aria-label="Colours" className="absolute right-0 top-full z-50 mt-1 w-[17rem] rounded-lg border border-line bg-surface p-1.5 shadow-xl">
-          {PALETTES.map((x) => (
-            <button
-              key={x.id}
-              role="radio"
-              aria-checked={p === x.id}
-              onClick={() => { setPalette(x.id); setP(x.id); }}
-              className={cls('flex w-full items-center gap-3 rounded-md px-2 py-2 text-left', p === x.id ? 'bg-brand-soft' : 'hover:bg-sunken')}
-            >
-              <span aria-hidden="true" className="h-7 w-7 shrink-0 rounded-full border border-line" style={{ background: `linear-gradient(135deg, ${x.swatch[0]} 0 50%, ${x.swatch[1]} 50% 100%)` }} />
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium">{x.name}</span>
-                <span className="block text-xs text-muted">{x.hint}</span>
-              </span>
-              {p === x.id && <Icon name="check" className="h-4 w-4 text-brand" />}
-            </button>
-          ))}
+        <div className="absolute right-0 top-full z-50 mt-1 w-[18rem] rounded-lg border border-line bg-surface p-1.5 text-ink shadow-xl">
+          <div role="radiogroup" aria-label="Style">
+            <div className="px-2 pb-1 pt-0.5 text-xs font-semibold text-muted">Style</div>
+            {STYLES.map((x) => row(st === x.id, () => { setStyle(x.id); setSt(x.id); },
+              <span aria-hidden="true" className="h-7 w-7 shrink-0 border border-line" style={{ borderRadius: STYLE_SWATCH[x.id][2], background: `linear-gradient(180deg, ${STYLE_SWATCH[x.id][0]} 0 45%, ${STYLE_SWATCH[x.id][1]} 45% 100%)` }} />,
+              x.name, x.hint, x.id))}
+          </div>
+          <div role="radiogroup" aria-label="Colours" className="mt-1 border-t border-line pt-1">
+            <div className="px-2 pb-1 pt-0.5 text-xs font-semibold text-muted">Colours {st !== 'standard' && <span className="font-normal">(switches to Standard)</span>}</div>
+            {PALETTES.map((x) => row(st === 'standard' && p === x.id, () => { setPalette(x.id); setP(x.id); setSt('standard'); },
+              <span aria-hidden="true" className="h-7 w-7 shrink-0 rounded-full border border-line" style={{ background: `linear-gradient(135deg, ${x.swatch[0]} 0 50%, ${x.swatch[1]} 50% 100%)` }} />,
+              x.name, x.hint, x.id))}
+          </div>
           <p className="px-2 pb-1 pt-1.5 text-[11px] text-muted">Saved on this device. The sun / moon button switches light and dark.</p>
         </div>
       )}

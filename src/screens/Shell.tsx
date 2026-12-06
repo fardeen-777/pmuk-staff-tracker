@@ -16,7 +16,7 @@ import { LeaversPage } from './LeaversPage';
 import { waitingForMe } from '../lib/requests';
 import { Home } from './Home';
 import { OfficePage } from './OfficePage';
-import { SearchPage, useSearch, SearchResults } from './Search';
+import { SearchPage } from './Search';
 import { Summaries } from './Summaries';
 import { ActivityPage } from './ActivityPage';
 import { AdminPage } from './Admin';
@@ -67,30 +67,29 @@ export function Shell() {
   return (
     <div className="flex min-h-screen flex-col">
       <header className="topbar sticky z-40 border-b border-line bg-surface">
-        <div className="gutter mx-auto flex h-14 max-w-[1200px] items-center gap-3">
-          <button className="btn btn-ghost btn-sm md:hidden" onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu}>
+        <div className="gutter mx-auto flex h-14 max-w-[1440px] items-center gap-3">
+          <button className="btn btn-ghost btn-sm xl:hidden" onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu}>
             <Icon name={menu ? 'x' : 'menu'} />
           </button>
           <button className="flex items-center gap-2" onClick={() => nav({ page: 'home' })}>
             <Mark small />
-            <span className="hidden whitespace-nowrap font-display text-base font-semibold sm:inline md:hidden 2xl:inline">{S.appName}</span>
+            <span className="hidden whitespace-nowrap font-display text-base font-semibold sm:inline xl:hidden">{S.appName}</span>
           </button>
-          <nav className="ml-2 hidden items-center gap-0.5 md:flex">
+          <nav className="ml-2 hidden min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] xl:flex">
             {items.filter((i) => i.show).map((i) => (
               <button key={i.label} onClick={() => nav(i.route)} className={cls('inline-flex items-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
                 {i.label}{!!i.badge && <span className="chip ml-1 bg-danger px-1.5 text-white">{i.badge}</span>}
               </button>
             ))}
           </nav>
-          <div className="ml-auto flex min-w-0 items-center gap-1.5">
-            {manager && <HeaderSearch />}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {manager && (
-              <button className="btn btn-ghost btn-sm lg:hidden" onClick={() => nav({ page: 'search' })} aria-label={S.navSearch}>
+              <button className="btn btn-ghost btn-sm xl:hidden" onClick={() => nav({ page: 'search' })} aria-label={S.navSearch}>
                 <Icon name="search" />
               </button>
             )}
             {me.role === 'Admin' && model.storage !== 'database' ? <Bell /> : <NoticeBell />}
-            <div className="hidden min-w-0 max-w-[11rem] text-right leading-tight sm:block">
+            <div className="hidden min-w-0 max-w-[11rem] text-right leading-tight sm:block xl:hidden 2xl:block">
               <div className="truncate text-sm font-medium">{me.fullName}</div>
               <div className="truncate text-xs text-muted">{roleLabel} · {scope}</div>
             </div>
@@ -101,12 +100,12 @@ export function Shell() {
             </button>
             <button className="btn btn-ghost btn-sm" onClick={logout} title={S.logout}>
               <Icon name="logout" />
-              <span className="hidden lg:inline">{S.logout}</span>
+              <span className="hidden 2xl:inline">{S.logout}</span>
             </button>
           </div>
         </div>
         {menu && (
-          <nav className="gutter border-t border-line py-2 md:hidden">
+          <nav className="gutter border-t border-line py-2 xl:hidden">
             <div className="mb-2 text-xs text-muted sm:hidden">{me.fullName} · {roleLabel} · {scope}</div>
             <div className="flex flex-col">
               {items.filter((i) => i.show).map((i) => (
@@ -167,40 +166,6 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
   if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;
   return <Home />;
-}
-
-function HeaderSearch() {
-  const [q, setQ] = useState('');
-  const [open, setOpen] = useState(false);
-  const res = useSearch(q);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-  return (
-    <div ref={box} className="relative hidden lg:block">
-      <div className="relative">
-        <Icon name="search" className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-        <input
-          id="header-search"
-          className="input w-48 pl-8 2xl:w-64"
-          placeholder={S.searchPlaceholder}
-          value={q}
-          onChange={(e) => { setQ(e.target.value); setOpen(true); }}
-          onFocus={() => setOpen(true)}
-          onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}
-          aria-label={S.searchPlaceholder}
-        />
-      </div>
-      {open && q.trim() && (
-        <div className="absolute right-0 top-full z-50 mt-1 max-h-[70vh] w-[26rem] overflow-y-auto rounded-lg border border-line bg-surface p-2 shadow-xl">
-          <SearchResults res={res} onPick={() => { setOpen(false); setQ(''); }} />
-        </div>
-      )}
-    </div>
-  );
 }
 
 function Bell() {

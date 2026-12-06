@@ -44,13 +44,45 @@ function savedPalette(): Palette {
     return 'paddy';
   }
 }
-export const currentPalette = (): Palette => (document.documentElement.dataset.palette as Palette | undefined) ?? 'paddy';
+export const currentPalette = (): Palette => (document.documentElement.dataset.palette as Palette | undefined) ?? savedPalette();
 export function applySavedPalette() {
   const p = savedPalette();
   if (p !== 'paddy') document.documentElement.dataset.palette = p;
 }
 export function setPalette(p: Palette) {
+  try { localStorage.setItem(PKEY, p); } catch { /* private window: works for this visit only */ }
+  // choosing a colour means the Standard style
+  try { localStorage.setItem('pmuk.style', 'standard'); } catch { /* private window */ }
+  delete document.documentElement.dataset.style;
   if (p === 'paddy') delete document.documentElement.dataset.palette;
   else document.documentElement.dataset.palette = p;
-  try { localStorage.setItem(PKEY, p); } catch { /* private window: works for this visit only */ }
+}
+
+// Styles (v2.3.2), on <html data-style="…">: Standard (no attribute), Clear (GOV.UK), Enterprise (IBM Carbon).
+// A style other than Standard brings its own colours, so the palette is set aside while it is on.
+export type Style = 'standard' | 'clear' | 'enterprise';
+const SKEY = 'pmuk.style';
+export const STYLES: { id: Style; name: string; hint: string }[] = [
+  { id: 'standard', name: 'Standard', hint: 'Rounded and soft; pick a colour below' },
+  { id: 'clear', name: 'Clear', hint: 'Plain and big, like GOV.UK — easiest for new users' },
+  { id: 'enterprise', name: 'Enterprise', hint: 'Square and dense, like IBM software — best for long tables' },
+];
+function savedStyle(): Style {
+  try {
+    const v = localStorage.getItem(SKEY) as Style | null;
+    return v && STYLES.some((x) => x.id === v) ? v : 'standard';
+  } catch {
+    return 'standard';
+  }
+}
+export const currentStyle = (): Style => (document.documentElement.dataset.style as Style | undefined) ?? 'standard';
+function paint(st: Style, pal: Palette) {
+  const d = document.documentElement.dataset;
+  if (st === 'standard') delete d.style; else d.style = st;
+  if (st !== 'standard' || pal === 'paddy') delete d.palette; else d.palette = pal;
+}
+export function applySavedStyle() { paint(savedStyle(), savedPalette()); }
+export function setStyle(st: Style) {
+  paint(st, savedPalette());
+  try { localStorage.setItem(SKEY, st); } catch { /* private window */ }
 }
