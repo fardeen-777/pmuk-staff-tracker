@@ -9,7 +9,7 @@ import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util
 import type { Activity, Office } from '../data/types';
 import { OfficePage } from './OfficePage';
 import { S } from '../strings';
-import { ROLE_LABEL } from '../data/types';
+import { HO_ROLE_LABEL, ROLE_LABEL } from '../data/types';
 
 export function Home() {
   const { model } = useApp();
@@ -22,7 +22,7 @@ export function Home() {
   return <ManagerHome />;
 }
 
-/** "3 requests wait for your approval" for BM, AM, RM and HR&Admin. */
+/** "3 requests wait for your approval" for BM, AM, RM, HR&Admin and the HO admins. */
 function WaitingBanner() {
   const { model, nav } = useApp();
   const n = waitingForMe(model.me, model.requests).length;
@@ -57,7 +57,7 @@ function ManagerHome() {
       <PageHead
         eyebrow={ROLE_LABEL[me.role]}
         title={scope}
-        sub={me.role === 'HRA' ? `${offices.length} offices. Open an office to start a transfer, resignation or new hire; approve requests coming to your Region under Requests.` : `${offices.length} offices in your scope`}
+        sub={me.role === 'HRA' ? `${offices.length} offices. Open an office to start a transfer, resignation, new hire or leave; approve your Region's requests under Requests.` : `${offices.length} offices in your scope`}
         actions={me.role === 'HRA' ? <button className="btn btn-primary" onClick={() => nav({ page: 'requests' })}>Requests</button> : undefined}
       />
       <WaitingBanner />
@@ -161,7 +161,8 @@ function AdminHome() {
 
   return (
     <>
-      <PageHead eyebrow={admin ? 'HO HRM · Admin' : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
+      {!admin && <WaitingBanner />}
+      <PageHead eyebrow={admin ? 'HO HRM · Admin' : model.me.hoRoles?.length ? model.me.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(' · ') : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
       <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
         <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
@@ -175,7 +176,7 @@ function AdminHome() {
         <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
           <span>
             <strong className="text-warn">{openReq.length} request{openReq.length === 1 ? '' : 's'}</strong> waiting{admin ? ' for your validation' : ''}
-            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
+            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'LEAVE', 'CONFIRM'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
             {admin && overdue > 0 && <> · <strong className="text-danger">{overdue} older than {OVERDUE_DAYS} days</strong></>}
           </span>
           <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />

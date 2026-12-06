@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.2.1)
+# PMUK Staff Tracker (v2.3)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -13,7 +13,7 @@ Two modes, same app:
 
 1. **Database.** supabase.com → New project (Region: South Asia (Mumbai)). SQL Editor → New query → paste all of `supabase/setup.sql` → Run. It ends with “PMUK Staff Tracker database is ready”.
    Running it again **wipes all tracker data** (it recreates everything) — only do that to start over.
-   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.2 works on v2.0 and v2.1). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
+   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.3 works on v2.0 – v2.2). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
 2. **Connect the app.** Supabase → Project Settings → API (or *Connect*): copy the Project URL and the anon / publishable key into `.env.production`.
 3. **Host.** Push this folder to a public GitHub repo. Settings → Pages → Source: **GitHub Actions**. The `Deploy to GitHub Pages` workflow builds and publishes on every push to `main`: `https://<user>.github.io/<repo>/`.
 4. **First sign-in.** `admin` / `Admin@2026`. The app asks for a new password straight away. Then Admin → Import → upload `MF_Field_Staff_Status_*.xlsx` → Replace everything. That creates the 605 manager logins (Admin → Users → Login list exports them).
@@ -64,10 +64,21 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
 
+## What changed in v2.3
+
+- **HO admin roles**: Hiring admin, Transfer admin, Resign admin, Confirmation admin (tick boxes on an HO User in Admin → Users).
+- **New validation chains** (any order; HO HRM can supersede): transfers → the person's HR&Admin, Transfer admin, HO HRM (destination only told); resignations → HR&Admin, Resign admin, HO HRM; new hires → HR&Admin, Hiring admin, HO HRM. Started by the BM (AM / RM for Area / Region Office staff), HR&Admin or HO HRM; a BM's / AM's / RM's resignation by HR&Admin, the Resign admin or HO HRM.
+- **New hires**: joining date required; Permanent or Probation (3 or 6 months); a Staff ID already in use is refused.
+- **Probation & confirmation**: the confirmation request opens by itself 30 days before probation ends (Confirmation admin → HO HRM; Hiring admin, BM and HR&Admin told). The remark shows "On probation until …" (or "deadline exceeded"). A "no" leaves the person on probation. **Probations** tab (HO HRM, Hiring and Confirmation admins): list, filters, month view, Excel.
+- **Confirmation forms**: the Confirmation admin uploads one Excel form per person (bulk upload matches the Staff ID in the file name); the BM downloads it, has it filled and uploads it back; files live in the database (up to 5 MB each).
+- **Leave**: a BM's / AM's / RM's leave waits for HR&Admin (or HO HRM) — shown as "Leave pending"; HR&Admin's and HO HRM's go straight through.
+- **Notifications**: read / unread per notification for everyone (HO HRM included); opening one marks it read.
+- No passwords in the repository any more: HO logins are added with a separate script given to HO HRM.
+
 ## What changed in v2.2.1
 
 - **Resignations tab** (top menu): everyone who left the offices you can see — starts on resignations, switch the reason to see removals. Filters by date, Region, Area and designation; Excel export. HO HRM gets **Undo** on every row (puts the person back where they were; their login works again). Old `#resign` links open it.
-- Restoring someone whose resignation or removal went through a request now marks that request **Undone** (HO HRM's restore notifies everyone the request reached). Database: run `supabase/update-2.2.sql` again — it is safe to re-run.
+- Restoring someone whose resignation or removal went through a request now marks that request **Undone** (HO HRM's restore notifies everyone the request reached). Database: run the newest `supabase/update-*.sql` — it is safe to re-run.
 
 ## What changed in v2.2
 
@@ -85,7 +96,7 @@ No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
 
 ## What changed in v2.1
 
-- **HO Users** (role `HO`, e.g. `lamisha`): every office; add, edit, remove, leave, transfers, resignations; open new Areas and branches (Offices page). They see the HO dashboard, summaries, Leave, Transfers and Resign, but not the Admin pages (users, passwords, import, settings), the activity log, or resignation validation.
+- **HO Users** (role `HO`): every office; open new Areas and branches (Offices page); HO dashboard and summaries; no Admin pages. Since v2.3 each HO User can hold admin roles (ticked in Admin → Users): Hiring, Transfer, Resign and Confirmation admin.
 - **Resign button** on every roster row (BM, AM, RM, HO User, Admin): reason + application date. The remarks show “Resignation applied on …” and the person stays on the roster. **Resign** page lists every application (waiting, validated, withdrawn) with filters and Excel. The Admin presses **Validate** (with the leaving date): the person moves to Removed (reason Resigned) and stays on the list. Pending applications can be withdrawn. “Resigned” is no longer a Remove reason.
 - **Date of birth** is asked only for designations that sign in (BM, AM, RM, HR&Admin), when added or promoted into one. No screen or error message explains how passwords are made.
 - **Passwords:** when someone changes their password the Admin gets a notification; the Users page (show/hide) and the login list Excel show each login's current password, how it was set and when it changed. Copies are encrypted in the database (key in `app.meta`, never in backups). Passwords set by the Admin are not forced to change.

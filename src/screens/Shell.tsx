@@ -6,7 +6,9 @@ import { Field, Icon, Modal, ThemeToggle } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import { Mark } from './Login';
 import { cls, fmtDateTime } from '../lib/util';
-import { ROLE_LABEL, type Activity } from '../data/types';
+import { HO_ROLE_LABEL, ROLE_LABEL, type Activity } from '../data/types';
+import { canSeeProbations } from '../data/scope';
+import { ProbationsPage } from './ProbationsPage';
 import { LeavePage } from './LeavePage';
 import { TransfersPage } from './TransfersPage';
 import { RequestsPage } from './RequestsPage';
@@ -36,6 +38,8 @@ export function Shell() {
             : 'All Regions';
   const manager = me.role === 'Admin' || me.role === 'HO' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
   const waiting = waitingForMe(me, model.requests).length;
+  const roleLabel = me.role === 'HO' && me.hoRoles?.length ? me.hoRoles.map((r) => HO_ROLE_LABEL[r]).join(' · ') : ROLE_LABEL[me.role];
+  const dueProbations = canSeeProbations(me) ? model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Pending').length : 0;
 
   // live notification toast for the Admin
   const seen = useRef(0);
@@ -54,7 +58,8 @@ export function Shell() {
     { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
     { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' },
     { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
-    { label: S.navActivity, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
+    { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations' },
+    { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
     { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin' },
   ];
@@ -84,10 +89,10 @@ export function Shell() {
                 <Icon name="search" />
               </button>
             )}
-            {me.role === 'Admin' ? <Bell /> : <NoticeBell />}
+            {me.role === 'Admin' && model.storage !== 'database' ? <Bell /> : <NoticeBell />}
             <div className="hidden min-w-0 max-w-[11rem] text-right leading-tight sm:block">
               <div className="truncate text-sm font-medium">{me.fullName}</div>
-              <div className="truncate text-xs text-muted">{ROLE_LABEL[me.role]} · {scope}</div>
+              <div className="truncate text-xs text-muted">{roleLabel} · {scope}</div>
             </div>
             <ThemeToggle />
             <button className="btn btn-ghost btn-sm" onClick={() => setPw('ask')} title="Change password" aria-label="Change password">
@@ -101,7 +106,7 @@ export function Shell() {
         </div>
         {menu && (
           <nav className="gutter border-t border-line py-2 md:hidden">
-            <div className="mb-2 text-xs text-muted sm:hidden">{me.fullName} · {ROLE_LABEL[me.role]} · {scope}</div>
+            <div className="mb-2 text-xs text-muted sm:hidden">{me.fullName} · {roleLabel} · {scope}</div>
             <div className="flex flex-col">
               {items.filter((i) => i.show).map((i) => (
                 <button key={i.label} onClick={() => { nav(i.route); setMenu(false); }} className={cls('rounded-md px-2 py-2 text-left text-sm font-medium', i.match(route) ? 'bg-brand-soft text-brand' : '')}>
@@ -156,6 +161,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'leave') return <LeavePage />;
   if (route.page === 'transfers') return <TransfersPage />;
   if (route.page === 'resign') return <LeaversPage />;
+  if (route.page === 'probations' && canSeeProbations(model.me)) return <ProbationsPage />;
   if (route.page === 'requests') return <RequestsPage key={route.kind ?? 'all'} kind={route.kind} />;
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
   if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;
@@ -242,7 +248,7 @@ function Bell() {
   );
 }
 
-/** Everyone but the Admin: requests and leave addressed to them (their job, so it follows whoever holds it). */
+/** Requests, leave and password changes addressed to me (my job, so it follows whoever holds it). Opening one marks it read. */
 function NoticeBell() {
   const { model, nav } = useApp();
   const act = useAction();
@@ -273,7 +279,16 @@ function NoticeBell() {
               <li className="py-6 text-center text-sm text-muted">{S.noNotifications}</li>
             ) : model.notices.map((n) => (
               <li key={n.id} className="py-2 text-sm">
-                <button className="w-full text-left" onClick={() => { setOpen(false); if (n.requestId) nav({ page: 'requests' }); else nav({ page: 'leave' }); }}>
+                <button className="w-full text-left" onClick={() => {
+                  setOpen(false);
+                  if (!n.read) store.markNoticesRead([n.id]).catch(() => undefined);
+                  const r = n.requestId ? model.requests.find((x) => x.id === n.requestId) : undefined;
+                  if (r?.kind === 'CONFIRM' && canSeeProbations(model.me)) nav({ page: 'probations' });
+                  else if (r?.kind === 'CONFIRM' && model.officeById.has(r.officeId)) nav({ page: 'office', id: r.officeId });
+                  else if (n.requestId) nav({ page: 'requests' });
+                  else if (/password/i.test(n.text) && model.me.role === 'Admin') nav({ page: 'admin', tab: 'users' });
+                  else nav({ page: 'leave' });
+                }}>
                   <span className={cls(!n.read && 'font-medium')}>{!n.read && <span className="mr-1 inline-block h-2 w-2 rounded-full bg-danger align-middle" aria-label="unread" />}{n.text}</span>
                   <span className="block text-xs text-muted">{fmtDateTime(n.createdAt)}</span>
                 </button>

@@ -5,7 +5,7 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, Designation, Leave, Notice, Office, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
+import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
   type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
@@ -35,6 +35,7 @@ interface Loaded {
   leaves: Leave[];
   requests?: StaffRequest[]; // missing until the database is updated to v2.2
   notices?: Notice[];
+  files?: FileRec[]; // v2.3
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -227,6 +228,7 @@ export async function loadModel(): Promise<Model> {
     leaves: d.leaves,
     requests: d.requests ?? [],
     notices: d.notices ?? [],
+    files: d.files ?? [],
     designations: d.designations,
     settings: d.settings,
     unread: d.unread,
@@ -290,8 +292,8 @@ export async function markReviewed(officeId: string): Promise<void> {
 export async function transferStaff(i: TransferInput): Promise<ActResult> {
   return (await act('api_transfer', { p_input: i })) as ActResult;
 }
-export async function saveLeave(i: LeaveInput): Promise<void> {
-  await act('api_save_leave', { p_input: i });
+export async function saveLeave(i: LeaveInput): Promise<ActResult> {
+  return (await act('api_save_leave', { p_input: i })) as ActResult;
 }
 export async function closeLeave(id: string, how: { endOn: string } | 'cancel'): Promise<void> {
   await act('api_close_leave', { p_id: id, p_end_on: how === 'cancel' ? null : how.endOn });
@@ -314,8 +316,42 @@ export async function undoRequest(id: string): Promise<void> {
 export async function undoTransfer(id: string): Promise<void> {
   await act('api_undo_transfer', { p_id: id });
 }
-export async function markNoticesRead(): Promise<void> {
-  await act('api_notices_read', {});
+/** Mark notifications read: the ones given, or all. Updates the cached copy at once so the bell count drops straight away. */
+export async function markNoticesRead(ids?: number[]): Promise<void> {
+  if (cache) {
+    const set = ids ? new Set(ids) : null;
+    cache = { ...cache, notices: (cache.notices ?? []).map((n) => (!set || set.has(n.id) ? { ...n, read: true } : n)) };
+  }
+  await withToken('api_notices_read', { p_ids: ids ?? null });
+  listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+
+// ---------------------------------------------------------------- confirmations & files (v2.3)
+export async function startConfirmation(ref: string): Promise<ActResult> {
+  return (await act('api_confirm_start', { p_ref: ref })) as ActResult;
+}
+const MAX_FILE = 5 * 1024 * 1024;
+function toB64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+export async function uploadFile(requestId: string, kind: FileRec['kind'], file: File): Promise<FileRec> {
+  if (!/\.(xlsx|xls|xlsm)$/i.test(file.name)) throw new StoreError('Only Excel files (.xlsx, .xls, .xlsm) can be uploaded.');
+  if (file.size > MAX_FILE) throw new StoreError('The file is larger than 5 MB.');
+  const b64 = toB64(await file.arrayBuffer());
+  return (await act('api_file_upload', { p_request_id: requestId, p_kind: kind, p_name: file.name, p_b64: b64 })) as FileRec;
+}
+export async function downloadFile(id: string): Promise<{ name: string; mime: string; blob: Blob }> {
+  const r = await withToken<{ name: string; mime: string; b64: string }>('api_file_get', { p_id: id });
+  const bin = atob(r.b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return { name: r.name, mime: r.mime, blob: new Blob([bytes], { type: r.mime }) };
+}
+export async function deleteFile(id: string): Promise<void> {
+  await act('api_file_delete', { p_id: id });
 }
 
 // ---------------------------------------------------------------- admin

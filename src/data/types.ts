@@ -19,7 +19,11 @@ export type LeaveType = 'Paid' | 'Unpaid';
 export type LeaveCategory = 'Maternity leave' | 'Accident' | 'Others';
 export type ActionType =
   | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
-  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD' | 'REQUEST';
+  | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD' | 'REQUEST' | 'CONFIRM' | 'FILE';
+/** HO admin categories (v2.3), ticked per HO User in Admin → Users. */
+export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM';
+export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin' };
+export type Employment = 'Permanent' | 'Probation';
 
 export interface Region { id: string; name: string }
 export interface Area { id: string; name: string; regionId: string }
@@ -48,6 +52,10 @@ export interface Staff {
   dob: string | null; // yyyy-mm-dd, used for the default password
   joinedOn: string | null; // yyyy-mm-dd from the source file, when known
   status: StaffStatus;
+  employment?: Employment; // v2.3; missing = Permanent
+  probationMonths?: number | null; // 3 or 6
+  probationEnd?: string | null; // yyyy-mm-dd: joining date + probation months
+  confirmedOn?: string | null;
   removedReason: string | null;
   removedNote: string | null;
   removedOn: string | null; // effective date, yyyy-mm-dd
@@ -109,12 +117,14 @@ export interface Leave {
 }
 
 // ---------------------------------------------------------------- requests (v2.2)
-export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE';
+export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM';
+/** A step's role: a login role, or an HO admin category (HO_HIRING, HO_TRANSFER, HO_RESIGN, HO_CONFIRM). */
+export type StepRole = Role | `HO_${HoRole}`;
 export type RequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled' | 'Undone';
 export type StepStatus = 'Waiting' | 'Approved' | 'Rejected' | 'Superseded';
 /** One validation a request needs: from whoever holds `role` at `scope` (BM → office, AM → area, RM / HR&Admin → region). */
 export interface RequestStep {
-  role: Role;
+  role: StepRole;
   scope: string | null;
   label: string;
   status: StepStatus;
@@ -150,6 +160,18 @@ export interface StaffRequest {
   resultRef: string | null;
   undoneBy: string | null;
   undoneAt: string | null;
+}
+/** A file on a confirmation: BLANK = form sent by the Confirmation admin, FILLED = sent back by the BM. */
+export interface FileRec {
+  id: string;
+  requestId: string;
+  staffRef: string | null;
+  kind: 'BLANK' | 'FILLED';
+  name: string;
+  size: number;
+  uploadedBy: string;
+  uploadedByUser: string | null;
+  uploadedAt: string;
 }
 export interface Notice {
   id: number;
@@ -200,6 +222,7 @@ export interface User {
   areaId: string | null;
   officeId: string | null;
   isActive: boolean;
+  hoRoles?: HoRole[];
 }
 
 /** The signed-in person, with role and scope worked out. */
@@ -213,6 +236,7 @@ export interface Actor {
   officeId: string | null;
   staffRef: string | null;
   passwordIsDefault: boolean;
+  hoRoles?: HoRole[]; // HO Users only
 }
 
 export interface Change { field: string; from: string; to: string }

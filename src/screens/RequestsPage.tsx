@@ -58,7 +58,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
         title="Requests"
         sub={admin
           ? 'Everything waiting for validation. Your validation finishes a request at any time; your own actions go straight through and show here as done, with Undo.'
-          : 'New hires, transfers, resignations and removals. Approve or reject what waits for you; HO HRM gives the final validation.'}
+          : 'New hires, transfers, resignations, leave, confirmations and removals. Approve or reject what waits for you; HO HRM gives the final validation.'}
         actions={<button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>}
       />
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -76,7 +76,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
 
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Type">
-          {(['', 'TRANSFER', 'RESIGN', 'HIRE', 'REMOVE'] as const).map((k) => (
+          {(['', 'TRANSFER', 'RESIGN', 'HIRE', 'LEAVE', 'CONFIRM', 'REMOVE'] as const).map((k) => (
             <button key={k || 'all'} className={cls('btn btn-sm', kind === k && 'btn-primary')} onClick={() => setKind(k)}>{k ? KIND_LABEL[k] + 's' : 'All'}</button>
           ))}
         </div>

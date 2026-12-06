@@ -59,6 +59,9 @@ create table app.staff (
   office_id text not null references app.offices(id),
   dob date, joined_on date,
   status text not null default 'Active' check (status in ('Active', 'Removed')),
+  -- v2.3: probation. probation_end = joining date + 3 or 6 months; confirmed_on set when HO HRM confirms.
+  employment text not null default 'Permanent' check (employment in ('Permanent', 'Probation')),
+  probation_months int, probation_end date, confirmed_on date,
   removed_reason text, removed_note text, removed_on date, removed_by text,
   created_at timestamptz not null default now(), created_by text not null default '',
   updated_at timestamptz not null default now(), updated_by text not null default ''
@@ -79,7 +82,8 @@ create table app.users (
   failed_count int not null default 0,
   locked_until timestamptz,
   pw_copy bytea,                     -- the current password, encrypted, so HO HRM can look it up (login list)
-  pw_changed_at timestamptz          -- when the person last chose their own password
+  pw_changed_at timestamptz,         -- when the person last chose their own password
+  ho_roles text[] not null default '{}'  -- v2.3, HO Users only: HIRING, TRANSFER, RESIGN, CONFIRM (admin categories)
 );
 create unique index users_username on app.users (lower(username));
 create index on app.users (staff_ref);
@@ -117,7 +121,7 @@ create index on app.leaves (staff_ref);
 -- steps: who has to validate, e.g. [{role:'HRA', scope:<region id>, label, status:'Waiting'|'Approved'|'Rejected'|'Superseded', by, at, note}]
 create table app.requests (
   id uuid primary key default gen_random_uuid(),
-  kind text not null check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE')),
+  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM')),
   status text not null default 'Pending' check (status in ('Pending', 'Approved', 'Rejected', 'Cancelled', 'Undone')),
   staff_ref uuid, staff_id text not null, name text not null, designation text not null default '', program text not null default '',
   office_id text not null, to_office_id text,
@@ -128,6 +132,16 @@ create table app.requests (
 );
 create index on app.requests (status);
 create index on app.requests (staff_ref);
+
+-- v2.3: files attached to a request (confirmation evaluation forms). BLANK = sent by the Confirmation admin, FILLED = sent back by the BM.
+create table app.files (
+  id uuid primary key default gen_random_uuid(),
+  request_id uuid not null, staff_ref uuid,
+  kind text not null check (kind in ('BLANK', 'FILLED')),
+  name text not null, mime text not null default '', size int not null default 0, data bytea not null,
+  uploaded_by text not null, uploaded_by_user text, uploaded_at timestamptz not null default now()
+);
+create index on app.files (request_id);
 
 -- Notifications ("bell"). Addressed to one login (user_id) or to whoever holds a role at a place
 -- (role + scope_id: BM → office, AM → area, RM / HR&Admin → region), so they follow the job, not the person.
@@ -163,7 +177,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'meta'] loop
+  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'files', 'meta'] loop
     if t <> 'meta' then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -186,7 +200,7 @@ drop type if exists app.actor;
 -- ----------------------------------------------------------------------------------------------- helpers
 create type app.actor as (
   user_id text, username text, full_name text, role text,
-  region_id text, area_id text, office_id text, staff_ref uuid, pw_default boolean
+  region_id text, area_id text, office_id text, staff_ref uuid, pw_default boolean, ho_roles text[]
 );
 
 create function app.fail(msg text) returns void language plpgsql as $$
@@ -225,7 +239,8 @@ begin
   if u.id is null or not u.is_active then return null; end if;
   if u.staff_ref is null then
     if u.role is null then return null; end if;
-    return row(u.id, u.username, u.full_name, u.role, u.region_id, u.area_id, u.office_id, null, u.must_change)::app.actor;
+    return row(u.id, u.username, u.full_name, u.role, u.region_id, u.area_id, u.office_id, null, u.must_change,
+      case when u.role = 'HO' then u.ho_roles else '{}'::text[] end)::app.actor;
   end if;
   select * into s from app.staff where id = u.staff_ref;
   if s.id is null or s.status <> 'Active' then return null; end if;
@@ -236,7 +251,7 @@ begin
     case when r in ('Admin', 'HO') then null else o.region_id end,
     case when r in ('Admin', 'HO', 'RM', 'HRA') then null else o.area_id end,
     case when r = 'BM' then o.id else null end,
-    s.id, u.password_hash is null or u.must_change)::app.actor;
+    s.id, u.password_hash is null or u.must_change, '{}'::text[])::app.actor;
 end $$;
 
 /** The signed-in person for a session token; stops with "Please sign in again." otherwise. */
@@ -367,7 +382,8 @@ create function app.j_staff(s app.staff) returns jsonb language sql immutable as
   select jsonb_build_object('id', s.id, 'staffId', s.staff_id, 'name', s.name, 'designation', s.designation, 'program', s.program,
     'remarks', s.remarks, 'officeId', s.office_id, 'dob', app.ymd(s.dob), 'joinedOn', app.ymd(s.joined_on), 'status', s.status,
     'removedReason', s.removed_reason, 'removedNote', s.removed_note, 'removedOn', app.ymd(s.removed_on), 'removedBy', s.removed_by,
-    'createdAt', app.iso(s.created_at), 'createdBy', s.created_by, 'updatedAt', app.iso(s.updated_at), 'updatedBy', s.updated_by) $$;
+    'createdAt', app.iso(s.created_at), 'createdBy', s.created_by, 'updatedAt', app.iso(s.updated_at), 'updatedBy', s.updated_by,
+    'employment', s.employment, 'probationMonths', s.probation_months, 'probationEnd', app.ymd(s.probation_end), 'confirmedOn', app.ymd(s.confirmed_on)) $$;
 create function app.j_transfer(t app.transfers) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', t.id, 'staffRef', t.staff_ref, 'staffId', t.staff_id, 'name', t.name, 'program', t.program,
     'fromOfficeId', t.from_office_id, 'fromOfficeName', t.from_office_name, 'fromAreaId', t.from_area_id, 'fromRegionId', t.from_region_id, 'fromDesignation', t.from_designation,
@@ -388,7 +404,8 @@ create function app.j_activity(x app.activity) returns jsonb language sql immuta
     'note', x.note, 'linkId', x.link_id, 'readByAdmin', x.read_by_admin) $$;
 create function app.j_actor(a app.actor) returns jsonb language sql immutable as $$
   select jsonb_build_object('userId', a.user_id, 'username', a.username, 'fullName', a.full_name, 'role', a.role,
-    'regionId', a.region_id, 'areaId', a.area_id, 'officeId', a.office_id, 'staffRef', a.staff_ref, 'passwordIsDefault', a.pw_default) $$;
+    'regionId', a.region_id, 'areaId', a.area_id, 'officeId', a.office_id, 'staffRef', a.staff_ref, 'passwordIsDefault', a.pw_default,
+    'hoRoles', to_jsonb(coalesce(a.ho_roles, '{}'::text[]))) $$;
 
 create function app.log(a app.actor, p_action text, o app.offices, p_staff app.staff, p_changes jsonb default '[]',
                         p_note text default null, p_link text default null, p_to app.offices default null, p_read boolean default null)
@@ -486,6 +503,7 @@ begin
   update app.users set password_hash = app.hash(p_next), must_change = false, pw_copy = app.pw_seal(p_next), pw_changed_at = now() where id = u.id;
   -- tells HO HRM (unread notification) so the login list stays complete
   perform app.log(a, 'PASSWORD', null, null, '[]', u.username || ' changed their password');
+  perform app.notify(null, a.full_name || ' (' || u.username || ') changed their password. Admin → Users shows the new one.', 'Admin', null);
 end $$;
 
 /** Everything the signed-in person may see, in one call. */
@@ -500,6 +518,7 @@ begin
   truncate _scope_offices, _scope_staff;
   insert into _scope_offices select o.id from app.offices o where app.can_view(a, o) and (o.is_active or adm);
   insert into _scope_staff select s.id from app.staff s join _scope_offices so on so.id = s.office_id;
+  perform app.sweep_probations();
   return jsonb_build_object(
     'me', app.j_actor(a),
     'version', (select value from app.meta where key = 'version'),
@@ -519,6 +538,8 @@ begin
     'notices', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'createdAt', app.iso(n.created_at), 'requestId', n.request_id, 'text', n.text,
         'read', exists (select 1 from app.notice_reads nr where nr.user_id = a.user_id and nr.notice_id = n.id)) order by n.id desc)
       from app.my_notices(a) n), '[]'),
+    'files', coalesce((select jsonb_agg(app.j_file(f) order by f.uploaded_at) from app.files f join app.requests r on r.id = f.request_id
+      where app.can_see_files(a, r)), '[]'),
     'designations', app.designations(),
     'settings', app.settings(),
     'unread', case when adm then (select count(*) from app.activity where not read_by_admin) else 0 end
@@ -598,7 +619,10 @@ declare v jsonb; d date;
 begin
   v := jsonb_build_object('staffId', btrim(coalesce(i->>'staffId', '')), 'name', app.norm(i->>'name'),
     'designation', coalesce(i->>'designation', ''), 'program', coalesce(i->>'program', ''),
-    'remarks', btrim(coalesce(i->>'remarks', '')), 'dob', coalesce(i->>'dob', ''));
+    'remarks', btrim(coalesce(i->>'remarks', '')), 'dob', coalesce(i->>'dob', ''),
+    'joinedOn', coalesce(i->>'joinedOn', app.ymd(existing.joined_on), ''),
+    'employment', coalesce(nullif(i->>'employment', ''), existing.employment, 'Permanent'),
+    'probationMonths', coalesce(nullif(i->>'probationMonths', '')::int, existing.probation_months));
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
@@ -610,6 +634,17 @@ begin
   if v->>'dob' <> '' then
     d := (v->>'dob')::date;
     if d < date '1940-01-01' or d > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('Check the date of birth.'); end if;
+  end if;
+  if v->>'joinedOn' <> '' then
+    d := (v->>'joinedOn')::date;
+    if d < date '1970-01-01' or d > (now() at time zone 'Asia/Dhaka')::date + 60 then perform app.fail('Check the joining date.'); end if;
+  end if;
+  if v->>'employment' not in ('Permanent', 'Probation') then perform app.fail('Choose Permanent or Probation.'); end if;
+  if v->>'employment' = 'Probation' then
+    if coalesce((v->>'probationMonths')::int, 0) not in (3, 6) then perform app.fail('Choose a probation period: 3 or 6 months.'); end if;
+    if v->>'joinedOn' = '' then perform app.fail('The joining date is needed to count the probation period.'); end if;
+  else
+    v := v || jsonb_build_object('probationMonths', null);
   end if;
   if not (existing.id is not null and existing.designation = v->>'designation') and not app.allowed_designation(o, v->>'designation') then
     perform app.fail('"' || (v->>'designation') || '" is not on the ' || o.type || ' designation list.');
@@ -634,9 +669,24 @@ begin
   if coalesce(app.ymd(cur.dob), '') <> v->>'dob' then
     ch := ch || jsonb_build_object('field', 'Date of birth', 'from', app.fmt_date(cur.dob), 'to', app.fmt_date(nullif(v->>'dob', '')::date));
   end if;
+  if coalesce(app.ymd(cur.joined_on), '') <> v->>'joinedOn' then
+    ch := ch || jsonb_build_object('field', 'Joining date', 'from', app.fmt_date(cur.joined_on), 'to', app.fmt_date(nullif(v->>'joinedOn', '')::date));
+  end if;
+  -- probation can only be set or changed by HO HRM (or by the confirmation itself)
+  if a.role <> 'Admin' then
+    v := v || jsonb_build_object('employment', cur.employment, 'probationMonths', cur.probation_months);
+  elsif cur.employment <> v->>'employment' or cur.probation_months is distinct from (v->>'probationMonths')::int then
+    ch := ch || jsonb_build_object('field', 'Employment',
+      'from', cur.employment || coalesce(' (' || cur.probation_months || ' months)', ''),
+      'to', (v->>'employment') || coalesce(' (' || (v->>'probationMonths') || ' months)', ''));
+  end if;
   if jsonb_array_length(ch) = 0 then return; end if;
   update app.staff set staff_id = v->>'staffId', name = v->>'name', designation = v->>'designation', program = v->>'program',
-    remarks = v->>'remarks', dob = nullif(v->>'dob', '')::date, updated_at = now(), updated_by = app.actor_label(a)
+    remarks = v->>'remarks', dob = nullif(v->>'dob', '')::date, joined_on = nullif(v->>'joinedOn', '')::date,
+    employment = v->>'employment', probation_months = (v->>'probationMonths')::int,
+    probation_end = case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
+    confirmed_on = case when v->>'employment' = 'Probation' then null else cur.confirmed_on end,
+    updated_at = now(), updated_by = app.actor_label(a)
   where id = cur.id returning * into nxt;
   if cur.staff_id <> nxt.staff_id then
     update app.users set username = app.unique_username(nxt.staff_id) where staff_ref = cur.id;
@@ -679,27 +729,36 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------------------- leave
-create function public.api_save_leave(p_token text, p_input jsonb) returns void
-language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); st app.staff; o app.offices; prev app.leaves; rec app.leaves; clash app.leaves;
-  df date; dt date; ty text := coalesce(p_input->>'type', ''); ca text := coalesce(p_input->>'category', ''); nt text := btrim(coalesce(p_input->>'note', ''));
-  lid uuid := nullif(p_input->>'id', '')::uuid; ch jsonb := '[]';
+-- v2.3: leave started by a BM (AM / RM for Area / Region Office staff) waits for HR&Admin or HO HRM (either one is enough).
+-- HR&Admin's and HO HRM's own entries go straight through. Ending a leave early or cancelling it goes straight through.
+
+/** Checks a leave entry; returns it cleaned up. */
+create function app.check_leave(st app.staff, i jsonb, lid uuid, p_req uuid default null) returns jsonb language plpgsql stable as $$
+declare df date; dt date; ty text := coalesce(i->>'type', ''); ca text := coalesce(i->>'category', ''); nt text := btrim(coalesce(i->>'note', ''));
+  clash app.leaves;
 begin
-  if coalesce(p_input->>'from', '') = '' or coalesce(p_input->>'to', '') = '' then perform app.fail('Choose the first and last day of leave.'); end if;
-  df := (p_input->>'from')::date; dt := (p_input->>'to')::date;
+  if coalesce(i->>'from', '') = '' or coalesce(i->>'to', '') = '' then perform app.fail('Choose the first and last day of leave.'); end if;
+  df := (i->>'from')::date; dt := (i->>'to')::date;
   if dt < df then perform app.fail('The last day is before the first day.'); end if;
   if ty not in ('Paid', 'Unpaid') then perform app.fail('Choose Paid or Unpaid.'); end if;
   if ca not in ('Maternity leave', 'Accident', 'Others') then perform app.fail('Choose the leave category.'); end if;
   if ca = 'Others' and nt = '' then perform app.fail('Write a short note for "Others".'); end if;
-  select * into st from app.staff where id = (p_input->>'staffRef')::uuid;
-  if st.id is null then perform app.fail('Staff record not found.'); end if;
-  if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
-  o := app.editable_office(st.office_id, a);
   select * into clash from app.leaves l where l.staff_ref = st.id and not l.cancelled and (lid is null or l.id <> lid)
     and l.date_from <= dt and df <= l.date_to limit 1;
   if clash.id is not null then
     perform app.fail('This overlaps another leave (' || app.fmt_date(clash.date_from) || ' to ' || app.fmt_date(clash.date_to) || '). Change that one instead.');
   end if;
+  if exists (select 1 from app.requests q where q.kind = 'LEAVE' and q.status = 'Pending' and q.staff_ref = st.id and q.id is distinct from p_req) then
+    perform app.fail('A leave request for ' || st.name || ' is already waiting for HR&Admin. Wait for it, or cancel it first.');
+  end if;
+  return jsonb_build_object('id', lid, 'from', df, 'to', dt, 'type', ty, 'category', ca, 'note', nt);
+end $$;
+
+/** Writes a (checked) leave entry. p_direct: recorded straight away (tell the AM), not through a request. */
+create function app.do_leave(a app.actor, st app.staff, o app.offices, p jsonb, p_direct boolean) returns app.leaves language plpgsql as $$
+declare prev app.leaves; rec app.leaves; ch jsonb := '[]'; lid uuid := nullif(p->>'id', '')::uuid;
+  df date := (p->>'from')::date; dt date := (p->>'to')::date; ty text := p->>'type'; ca text := p->>'category'; nt text := coalesce(p->>'note', '');
+begin
   if lid is not null then
     select * into prev from app.leaves where id = lid and staff_ref = st.id;
     if prev.id is null then perform app.fail('Leave record not found.'); end if;
@@ -708,25 +767,51 @@ begin
     if prev.type <> ty then ch := ch || jsonb_build_object('field', 'Type', 'from', prev.type, 'to', ty); end if;
     if prev.category <> ca then ch := ch || jsonb_build_object('field', 'Category', 'from', prev.category, 'to', ca); end if;
     if prev.note <> nt then ch := ch || jsonb_build_object('field', 'Note', 'from', prev.note, 'to', nt); end if;
-    if jsonb_array_length(ch) = 0 then return; end if;
+    if jsonb_array_length(ch) = 0 then return prev; end if;
     update app.leaves set date_from = df, date_to = dt, type = ty, category = ca, note = nt, updated_at = now(), updated_by = app.actor_label(a)
       where id = lid returning * into rec;
   else
     insert into app.leaves (staff_ref, staff_id, name, designation, program, office_id, office_name, area_id, region_id,
       date_from, date_to, type, category, note, created_by, updated_by)
     values (st.id, st.staff_id, st.name, st.designation, st.program, o.id, app.label(o), o.area_id, o.region_id,
-      df, dt, ty, ca, nt, app.actor_label(a), app.actor_label(a))
+      df, dt, ty, ca, nt, coalesce(p->>'requestedBy', app.actor_label(a)), app.actor_label(a))
     returning * into rec;
   end if;
   perform app.stamp(o.id, a);
   -- the Area Manager hears about new leave in their Area
-  if prev.id is null and o.area_id is not null and not app.matches(a, 'AM', o.area_id) then
+  if p_direct and prev.id is null and o.area_id is not null and not app.matches(a, 'AM', o.area_id) then
     perform app.notify(null, app.actor_label(a) || ' recorded ' || lower(ca) || ' (' || ty || ') for ' || st.name || ' (' || st.staff_id || '), '
       || app.label(o) || ': ' || app.fmt_date(df) || ' to ' || app.fmt_date(dt) || '.', 'AM', o.area_id);
   end if;
   perform app.log(a, 'LEAVE', o, st, ch,
     case when prev.id is null then 'Leave recorded: ' else 'Leave changed: ' end || ca || ', ' || ty || '. On leave from ' || app.fmt_date(df) || ' to ' || app.fmt_date(dt)
       || case when nt <> '' then ' · ' || nt else '' end, rec.id::text);
+  return rec;
+end $$;
+
+create function public.api_save_leave(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); st app.staff; o app.offices; p jsonb; r app.requests; lid uuid := nullif(p_input->>'id', '')::uuid;
+begin
+  select * into st from app.staff where id = (p_input->>'staffRef')::uuid;
+  if st.id is null then perform app.fail('Staff record not found.'); end if;
+  if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  select * into o from app.offices where id = st.office_id;
+  if not app.can_start(a, o, 'LEAVE') then
+    perform app.fail(case when not o.is_active then 'This office is deactivated.'
+      else 'Leave is recorded by the Branch Manager (Area / Regional Manager for Area / Region Office staff), HR&Admin or HO HRM.' end);
+  end if;
+  p := app.check_leave(st, p_input, lid);
+  if a.role in ('Admin', 'HRA') then
+    perform app.do_leave(a, st, o, p, true);
+    return jsonb_build_object('applied', true);
+  end if;
+  p := p || jsonb_build_object('requestedBy', app.actor_label(a));
+  r := app.new_request(a, 'LEAVE', st, o, null, p, app.leave_steps(o));
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '. Waiting for HR&Admin.', a);
+  perform app.log(a, 'REQUEST', o, st, '[]', case when lid is null then 'Leave requested: ' else 'Leave change requested: ' end || (p->>'category') || ', ' || (p->>'type')
+    || ', ' || app.fmt_date((p->>'from')::date) || ' to ' || app.fmt_date((p->>'to')::date) || '. Waiting for HR&Admin.', r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
 /** End a leave early (p_end_on = last day) or cancel it (p_end_on null). */
@@ -738,7 +823,8 @@ begin
   if l.id is null then perform app.fail('Leave record not found.'); end if;
   if l.cancelled then perform app.fail('This leave is already cancelled.'); end if;
   select * into st from app.staff where id = l.staff_ref;
-  o := app.editable_office(st.office_id, a);
+  select * into o from app.offices where id = st.office_id;
+  if not app.can_start(a, o, 'LEAVE') then perform app.fail('You cannot change leave for this office.'); end if;
   if p_end_on is null then
     update app.leaves set cancelled = true, updated_at = now(), updated_by = app.actor_label(a) where id = l.id;
     n := 'Leave cancelled (was ' || app.fmt_date(l.date_from) || ' to ' || app.fmt_date(l.date_to) || ')';
@@ -752,31 +838,40 @@ begin
   perform app.log(a, 'LEAVE', o, st, '[]', n, l.id::text);
 end $$;
 
--- ---------------------------------------------------------------------------------------- requests (v2.2)
--- Who validates what:
---   New hire, removal    → HO HRM only
---   Transfer             → HR&Admin of the destination Region, the head of the destination office (BM / AM / RM), HO HRM
---   Resignation          → BM, AM, RM above the person (the starter's own level and below are skipped), HO HRM
--- HO HRM's own actions apply at once (recorded as an approved request, so they can be undone). Every validation is needed,
--- in any order; HO HRM can validate at any time and that finishes the request.
+-- ---------------------------------------------------------------------------------------- requests (v2.3)
+-- Who validates what (every validation is needed, in any order; HO HRM can validate at any time and that finishes it):
+--   Transfer     → HR&Admin of the person's Region, the Transfer admin (HO User), HO HRM
+--   Resignation  → HR&Admin of the person's Region, the Resign admin (HO User), HO HRM
+--   New hire     → HR&Admin of the Region, the Hiring admin (HO User), HO HRM
+--   Leave        → HR&Admin of the Region, or HO HRM (either one)
+--   Confirmation → the Confirmation admin (HO User), HO HRM. Opens by itself 30 days before probation ends.
+--   Removal      → HO HRM only
+-- The starter's own step counts as approved. HO HRM's own actions apply at once (recorded, so they can be undone).
+-- Who starts: the BM (own branch), AM (own Area Office's staff), RM (own Region Office's staff), HR&Admin (own Region), HO HRM.
+-- A BM's, AM's or RM's resignation: HR&Admin, the Resign admin or HO HRM.
 
-/** The place a role covers for an office: BM → office, AM → area, RM / HR&Admin → region. */
+/** The place a role covers for an office: BM → office, AM → area, RM / HR&Admin → region; HO admins and HO HRM: everywhere (null). */
 create function app.scope_of(p_role text, o app.offices) returns text language sql immutable as $$
   select case p_role when 'BM' then o.id when 'AM' then o.area_id when 'RM' then o.region_id when 'HRA' then o.region_id else null end $$;
+/** HO admin categories are steps named HO_HIRING, HO_TRANSFER, HO_RESIGN, HO_CONFIRM. */
 create function app.matches(a app.actor, p_role text, p_scope text) returns boolean language sql immutable as $$
-  select a.role = p_role and case p_role
-    when 'BM' then a.office_id = p_scope
-    when 'AM' then a.area_id = p_scope
-    when 'RM' then a.region_id = p_scope
-    when 'HRA' then a.region_id is null or a.region_id = p_scope
-    else true end $$;
+  select case
+    when p_role like 'HO\_%' then a.role = 'HO' and substr(p_role, 4) = any(coalesce(a.ho_roles, '{}'::text[]))
+    else a.role = p_role and case p_role
+      when 'BM' then a.office_id = p_scope
+      when 'AM' then a.area_id = p_scope
+      when 'RM' then a.region_id = p_scope
+      when 'HRA' then a.region_id is null or a.region_id = p_scope
+      else true end end $$;
 /** Is there anyone who can sign in with this role at this place? (No BM in a branch = nobody to validate.) */
 create function app.holder_exists(p_role text, p_scope text) returns boolean language sql stable as $$
-  select exists (select 1 from app.users u join app.staff s on s.id = u.staff_ref join app.offices o on o.id = s.office_id
+  select case when p_role like 'HO\_%' then
+      exists (select 1 from app.users u where u.is_active and u.role = 'HO' and substr(p_role, 4) = any(u.ho_roles))
+    else exists (select 1 from app.users u join app.staff s on s.id = u.staff_ref join app.offices o on o.id = s.office_id
       where u.is_active and s.status = 'Active' and coalesce(u.role, app.role_for(s.designation, o.type)) = p_role
         and app.scope_of(p_role, o) is not distinct from p_scope)
     or exists (select 1 from app.users u where u.staff_ref is null and u.is_active and u.role = p_role
-        and (p_role <> 'HRA' or u.region_id is null or u.region_id = p_scope)) $$;
+        and (p_role <> 'HRA' or u.region_id is null or u.region_id = p_scope)) end $$;
 create function app.staff_role(s app.staff) returns text language sql stable as $$
   select coalesce((select u.role from app.users u where u.staff_ref = s.id), app.role_for(s.designation, (select type from app.offices where id = s.office_id))) $$;
 create function app.step_label(p_role text, o app.offices) returns text language sql stable as $$
@@ -785,6 +880,10 @@ create function app.step_label(p_role text, o app.offices) returns text language
     when 'AM' then 'AM, ' || coalesce((select name from app.areas where id = o.area_id), '')
     when 'RM' then 'RM, ' || (select name from app.regions where id = o.region_id)
     when 'HRA' then 'HR&Admin, ' || (select name from app.regions where id = o.region_id)
+    when 'HO_HIRING' then 'Hiring admin'
+    when 'HO_TRANSFER' then 'Transfer admin'
+    when 'HO_RESIGN' then 'Resign admin'
+    when 'HO_CONFIRM' then 'Confirmation admin'
     else 'HO HRM' end $$;
 create function app.mk_step(p_role text, o app.offices) returns jsonb language sql stable as $$
   select jsonb_build_object('role', p_role, 'scope', app.scope_of(p_role, o), 'label', app.step_label(p_role, o), 'status', 'Waiting',
@@ -793,26 +892,31 @@ create function app.mk_step(p_role text, o app.offices) returns jsonb language s
 create function app.head_role(o app.offices) returns text language sql immutable as $$
   select case o.type when 'Branch' then 'BM' when 'Area Office' then 'AM' else 'RM' end $$;
 
-create function app.transfer_steps(t app.offices) returns jsonb language sql stable as $$
-  select jsonb_build_array(app.mk_step('HRA', t), app.mk_step(app.head_role(t), t), app.mk_step('Admin', t)) $$;
+/** Chains. Transfers are validated on the person's (source) side; the destination is told. */
+create function app.chain(p_kind text, o app.offices) returns jsonb language sql stable as $$
+  select case p_kind
+    when 'TRANSFER' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_TRANSFER', o), app.mk_step('Admin', o))
+    when 'RESIGN' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_RESIGN', o), app.mk_step('Admin', o))
+    when 'HIRE' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_HIRING', o), app.mk_step('Admin', o))
+    when 'LEAVE' then jsonb_build_array(app.mk_step('HRA', o))
+    when 'CONFIRM' then jsonb_build_array(app.mk_step('HO_CONFIRM', o), app.mk_step('Admin', o))
+    else jsonb_build_array(app.mk_step('Admin', o)) end $$;
+create function app.leave_steps(o app.offices) returns jsonb language sql stable as $$ select app.chain('LEAVE', o) $$;
 
-create function app.resign_steps(o app.offices, p_target text, p_starter text) returns jsonb language plpgsql stable as $$
-declare lv text[]; out jsonb := '[]'; x text; lvl int;
-begin
-  lv := case
-    when p_target = 'BM' then array['AM', 'RM']
-    when p_target = 'AM' then array['RM']
-    when p_target = 'RM' then array[]::text[]
-    when o.type = 'Branch' then array['BM', 'AM', 'RM']
-    when o.type = 'Area Office' then array['AM', 'RM']
-    else array['RM'] end;
-  -- the starter's own level and the levels below it are skipped
-  lvl := case p_starter when 'BM' then 1 when 'AM' then 2 when 'RM' then 3 else 0 end;
-  foreach x in array lv loop
-    if (case x when 'BM' then 1 when 'AM' then 2 else 3 end) > lvl then out := out || app.mk_step(x, o); end if;
-  end loop;
-  return out || app.mk_step('Admin', o);
-end $$;
+/** May this person start a transfer / resignation / new hire / leave for staff of this office? */
+create function app.can_start(a app.actor, o app.offices, p_kind text, p_target text default 'Staff') returns boolean language sql stable as $$
+  select coalesce(o.is_active, false) and case
+    when a.role = 'Admin' then true
+    when p_kind = 'RESIGN' and p_target in ('BM', 'AM', 'RM') then (a.role = 'HRA' and app.can_view(a, o)) or app.matches(a, 'HO_RESIGN', null)
+    when a.role = 'HRA' then app.can_view(a, o)
+    when a.role = 'BM' then o.type = 'Branch' and o.id = a.office_id
+    when a.role = 'AM' then o.type = 'Area Office' and o.area_id = a.area_id
+    when a.role = 'RM' then o.type = 'Region Office' and o.region_id = a.region_id
+    else false end $$;
+create function app.start_rule(p_kind text) returns text language sql immutable as $$
+  select case p_kind
+    when 'RESIGN_MGR' then 'A Branch, Area or Regional Manager''s resignation is started by HR&Admin, the Resign admin or HO HRM.'
+    else 'This is started by the Branch Manager (Area / Regional Manager for Area / Region Office staff), HR&Admin of the Region or HO HRM.' end $$;
 
 /** Steps the starter covers themselves count as approved. */
 create function app.pre_approve(p_steps jsonb, a app.actor) returns jsonb language sql stable as $$
@@ -821,15 +925,18 @@ create function app.pre_approve(p_steps jsonb, a app.actor) returns jsonb langua
       else st end order by i), '[]')
   from jsonb_array_elements(p_steps) with ordinality as e(st, i) $$;
 
-/** Who hears about a request: everyone on its steps, plus the AMs of both Areas for a transfer and the head of the office for a hire/removal. */
+/** Who hears about a request: everyone on its steps (HO HRM included), plus the people around it. */
 create function app.audience(r app.requests) returns table (role text, scope text) language sql stable as $$
   select distinct x.role, x.scope from (
-    select st->>'role' as role, st->>'scope' as scope from jsonb_array_elements(r.steps) st where st->>'role' <> 'Admin'
-    union all select 'AM', o.area_id from app.offices o where o.id = r.office_id and r.kind in ('TRANSFER', 'RESIGN') and o.area_id is not null
+    select st->>'role' as role, st->>'scope' as scope from jsonb_array_elements(r.steps) st
+    union all select 'AM', o.area_id from app.offices o where o.id = r.office_id and o.area_id is not null
+    union all select app.head_role(o), app.scope_of(app.head_role(o), o) from app.offices o where o.id = r.office_id
+    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind in ('RESIGN', 'CONFIRM', 'REMOVE')
+    union all select 'HO_HIRING', null where r.kind = 'CONFIRM'
     union all select 'AM', t.area_id from app.offices t where t.id = r.to_office_id and t.area_id is not null
-    union all select app.head_role(o), app.scope_of(app.head_role(o), o) from app.offices o where o.id = r.office_id and r.kind in ('HIRE', 'REMOVE', 'TRANSFER')
-    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind = 'RESIGN'
-  ) x where x.scope is not null $$;
+    union all select 'HRA', t.region_id from app.offices t where t.id = r.to_office_id
+    union all select app.head_role(t), app.scope_of(app.head_role(t), t) from app.offices t where t.id = r.to_office_id
+  ) x where x.scope is not null or x.role = 'Admin' or x.role like 'HO\_%' $$;
 
 create function app.notify(p_req uuid, p_text text, p_role text, p_scope text) returns void language sql as $$
   insert into app.notices (request_id, text, role, scope_id) values (p_req, p_text, p_role, p_scope) $$;
@@ -851,6 +958,10 @@ create function app.req_text(r app.requests) returns text language sql stable as
     when 'TRANSFER' then 'transfer of ' || r.name || ' (' || r.staff_id || ') from ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' to ' || coalesce((select app.label(o) from app.offices o where o.id = r.to_office_id), '')
     when 'RESIGN' then 'resignation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
+    when 'LEAVE' then lower(coalesce(r.payload->>'category', 'leave')) || ' (' || coalesce(r.payload->>'type', '') || ') for ' || r.name || ' (' || r.staff_id || '), '
+      || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '') || ': ' || app.fmt_date((r.payload->>'from')::date) || ' to ' || app.fmt_date((r.payload->>'to')::date)
+    when 'CONFIRM' then 'confirmation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
+      || ' — probation ends ' || app.fmt_date((r.payload->>'probationEnd')::date)
     else 'removal of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' — ' || coalesce(r.payload->>'reason', '') end $$;
 
@@ -914,8 +1025,11 @@ end $$;
 create function app.do_hire(a app.actor, o app.offices, v jsonb) returns app.staff language plpgsql as $$
 declare s app.staff; r text;
 begin
-  insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, created_by, updated_by)
+  insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, joined_on, employment, probation_months, probation_end,
+    created_by, updated_by)
   values (v->>'staffId', v->>'name', v->>'designation', v->>'program', coalesce(v->>'remarks', ''), o.id, nullif(coalesce(v->>'dob', ''), '')::date,
+    nullif(coalesce(v->>'joinedOn', ''), '')::date, coalesce(v->>'employment', 'Permanent'), (v->>'probationMonths')::int,
+    case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
     app.actor_label(a), app.actor_label(a))
   returning * into s;
   insert into app.users (id, username, full_name, staff_ref) values ('u-' || s.id, app.unique_username(s.staff_id), s.name, s.id);
@@ -947,6 +1061,7 @@ begin
     t.id, app.label(t), t.area_id, t.region_id, d, eff, ord, nt, coalesce(p->>'requestedBy', app.actor_label(a)), a.role)
   returning * into tr;
   update app.staff set office_id = t.id, designation = d, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id;
+  update app.requests set office_id = t.id where kind = 'CONFIRM' and status = 'Pending' and staff_ref = cur.id;  -- the confirmation follows the person
   perform app.stamp(f.id, a);
   perform app.stamp(t.id, a);
   ch := jsonb_build_array(jsonb_build_object('field', 'Office', 'from', tr.from_office_name, 'to', tr.to_office_name));
@@ -983,33 +1098,37 @@ begin
 end $$;
 
 -- ---- starting requests ---------------------------------------------------------------------------------------------
-/** New hire. HO HRM: added at once. Everyone else: waits for HO HRM (and is not counted until then). */
+/** New hire. HO HRM: added at once. Others: validated by HR&Admin, the Hiring admin and HO HRM (not counted until then).
+    The Staff ID must be new: a number already on the roster (or waiting as a hire) is refused. */
 create function public.api_add_staff(p_token text, p_office_id text, p_input jsonb) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); o app.offices; v jsonb; s app.staff; r app.requests; dup text; nos app.staff;
+declare a app.actor := app.actor(p_token); o app.offices; v jsonb; s app.staff; r app.requests; nos app.staff; d app.staff; dofc text;
 begin
-  o := app.request_office(p_office_id, a);
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if not app.can_start(a, o, 'HIRE') then perform app.fail(case when not o.is_active then 'This office is deactivated.' else app.start_rule('HIRE') end); end if;
   v := app.validate_staff(o, p_input, null);
-  select string_agg(app.label(x) || ' (' || s2.name || ')', ', ') into dup from app.staff s2 join app.offices x on x.id = s2.office_id
-    where s2.status = 'Active' and s2.staff_id = v->>'staffId';
-  if a.role = 'Admin' then
-    if dup is not null and not coalesce((p_input->>'force')::boolean, false) then
-      perform app.fail('DUPLICATE: Staff ID ' || (v->>'staffId') || ' is already active at ' || dup || '. If the person moved, use Transfer. To add a second record anyway, confirm.');
-    end if;
-    s := app.do_hire(a, o, v);
-    r := app.new_request(a, 'HIRE', s, o, null, v, jsonb_build_array(app.mk_step('Admin', o)));
-    perform app.record_direct(a, r, s.id::text);
-    return jsonb_build_object('applied', true);
+  if v->>'joinedOn' = '' then perform app.fail('The joining date is required for a new hire.'); end if;
+  select * into d from app.staff where staff_id = v->>'staffId' order by (status = 'Active') desc limit 1;
+  if d.id is not null then
+    select app.label(x) into dofc from app.offices x where x.id = d.office_id;
+    perform app.fail('Staff ID ' || (v->>'staffId') || ' already belongs to ' || d.name || ' (' || d.designation || ', ' || dofc || ')'
+      || case when d.status <> 'Active' then ', who left on ' || app.fmt_date(d.removed_on) else '' end || '. Enter the correct Staff ID.');
   end if;
   if exists (select 1 from app.requests q where q.kind = 'HIRE' and q.status = 'Pending' and q.staff_id = v->>'staffId') then
-    perform app.fail('Staff ID ' || (v->>'staffId') || ' is already waiting as a new hire.');
+    perform app.fail('Staff ID ' || (v->>'staffId') || ' is already waiting as a new hire. Enter the correct Staff ID.');
   end if;
-  r := app.new_request(a, 'HIRE', nos, o, null, v || jsonb_build_object('duplicateAt', dup), jsonb_build_array(app.mk_step('Admin', o)),
-    v->>'name', v->>'staffId', v->>'designation', v->>'program');
-  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '. Waiting for HO HRM.', a);
+  if a.role = 'Admin' then
+    s := app.do_hire(a, o, v);
+    r := app.new_request(a, 'HIRE', s, o, null, v, app.chain('HIRE', o));
+    perform app.record_direct(a, r, s.id::text);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
+  end if;
+  r := app.new_request(a, 'HIRE', nos, o, null, v, app.chain('HIRE', o), v->>'name', v->>'staffId', v->>'designation', v->>'program');
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '.', a);
   perform app.log(a, 'REQUEST', o, null, '[]', 'New hire requested: ' || (v->>'name') || ' (' || (v->>'staffId') || '), ' || (v->>'designation')
-    || case when dup is not null then '. Staff ID already active at ' || dup else '' end, r.id::text);
-  return jsonb_build_object('applied', false, 'requestId', r.id, 'duplicateAt', dup);
+    || case when v->>'employment' = 'Probation' then ', on probation (' || (v->>'probationMonths') || ' months)' else ', permanent' end, r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
 /** Remove (mostly "Added by mistake"). HO HRM: at once. Everyone else: waits for HO HRM. */
@@ -1039,8 +1158,8 @@ begin
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
-/** Transfer. HO HRM: at once. BM (own branch), HR&Admin (own Region), HO Users: a request validated by the destination's
-    HR&Admin and head (BM / AM / RM) and HO HRM. */
+/** Transfer. HO HRM: at once. Others (BM / AM / RM for their own office's staff, HR&Admin for their Region): validated by the
+    person's HR&Admin, the Transfer admin and HO HRM. The destination is told. */
 create function public.api_transfer(p_token text, p_input jsonb) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.offices; r app.requests; tr app.transfers; p jsonb;
@@ -1057,26 +1176,24 @@ begin
   select * into t from app.offices where id = p_input->>'toOfficeId';
   if t.id is null then perform app.fail('Office not found.'); end if;
   if not t.is_active or not f.is_active then perform app.fail('This office is deactivated.'); end if;
-  if not (a.role in ('Admin', 'HO') or (a.role = 'HRA' and app.can_view(a, f)) or (a.role = 'BM' and f.id = a.office_id)) then
-    perform app.fail('Transfers are started by the Branch Manager (own branch), HR&Admin (own Region), HO Users or HO HRM.');
-  end if;
+  if not app.can_start(a, f, 'TRANSFER') then perform app.fail(app.start_rule('TRANSFER')); end if;
   if f.id = t.id then perform app.fail('Choose a different office.'); end if;
   if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
   perform app.check_open(cur.id);
   p := jsonb_build_object('toDesignation', d, 'fromDesignation', cur.designation, 'effectiveDate', p_input->>'effectiveDate',
     'orderRef', app.norm(p_input->>'orderRef'), 'note', btrim(coalesce(p_input->>'note', '')), 'requestedBy', app.actor_label(a));
-  r := app.new_request(a, 'TRANSFER', cur, f, t, p, app.transfer_steps(t));
+  r := app.new_request(a, 'TRANSFER', cur, f, t, p, app.chain('TRANSFER', f));
   if a.role = 'Admin' then
     tr := app.do_transfer(a, cur, f, t, p);
     perform app.record_direct(a, r, tr.id::text);
-    return jsonb_build_object('applied', true);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
   perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ', effective ' || app.fmt_date((p->>'effectiveDate')::date) || '.', a);
   perform app.log(a, 'REQUEST', f, cur, '[]', 'Transfer requested to ' || app.label(t) || ' as ' || d || ', effective ' || app.fmt_date((p->>'effectiveDate')::date) || '.', r.id::text, t);
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
-/** Resignation. HO HRM: at once (needs the leaving date). Others: validated up the line (BM → AM → RM) and by HO HRM. */
+/** Resignation. HO HRM: at once (needs the leaving date). Others: validated by HR&Admin, the Resign admin and HO HRM. */
 create function public.api_apply_resignation(p_token text, p_input jsonb) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); st app.staff; o app.offices; r app.requests; tr text; p jsonb;
@@ -1090,17 +1207,15 @@ begin
   if st.id is null then perform app.fail('Staff record not found.'); end if;
   if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
   if st.id = a.staff_ref then perform app.fail('You cannot start your own resignation.'); end if;
-  o := app.request_office(st.office_id, a);
+  select * into o from app.offices where id = st.office_id;
+  if not o.is_active then perform app.fail('This office is deactivated.'); end if;
   tr := app.staff_role(st);
-  if tr = 'BM' and a.role not in ('Admin', 'HO', 'HRA', 'AM') then
-    perform app.fail('A Branch Manager''s resignation is started by the Area Manager, HR&Admin, an HO User or HO HRM.');
-  end if;
-  if tr in ('AM', 'RM') and a.role not in ('Admin', 'HO', 'HRA') then
-    perform app.fail('An Area or Regional Manager''s resignation is started by HR&Admin, an HO User or HO HRM.');
+  if not app.can_start(a, o, 'RESIGN', tr) then
+    perform app.fail(app.start_rule(case when tr in ('BM', 'AM', 'RM') then 'RESIGN_MGR' else 'RESIGN' end));
   end if;
   perform app.check_open(st.id);
   p := jsonb_build_object('reason', rs, 'appliedOn', ap);
-  r := app.new_request(a, 'RESIGN', st, o, null, p, app.resign_steps(o, tr, a.role));
+  r := app.new_request(a, 'RESIGN', st, o, null, p, app.chain('RESIGN', o));
   if a.role = 'Admin' then
     if coalesce(p_input->>'effectiveOn', '') = '' then perform app.fail('Choose the date the person leaves (last working day).'); end if;
     eff := (p_input->>'effectiveOn')::date;
@@ -1116,48 +1231,16 @@ begin
 end $$;
 
 -- ---- acting on requests --------------------------------------------------------------------------------------------
-/** Approve or reject. A BM / AM / RM / HR&Admin gives their validation; HO HRM's approval carries it out (overruling any
-    step still waiting or rejected), HO HRM's rejection closes it. */
-create function public.api_request_act(p_token text, p_id uuid, p_approve boolean, p_note text default '',
-                                       p_effective_on date default null, p_force boolean default false) returns void
-language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); r app.requests; n text := btrim(coalesce(p_note, '')); hit int;
-  o app.offices; t app.offices; cur app.staff; s app.staff; tr app.transfers; res text; dup text; word text;
+/** Carry out a request: HO HRM validated it, or (leave) every step is done. */
+create function app.finish_request(a app.actor, r app.requests, n text, p_effective_on date) returns app.requests language plpgsql as $$
+declare o app.offices; t app.offices; cur app.staff; s app.staff; tr app.transfers; lv app.leaves; res text; d app.staff; dofc text; adm boolean := a.role = 'Admin';
 begin
-  select * into r from app.requests where id = p_id for update;
-  if r.id is null then perform app.fail('Request not found.'); end if;
-  if r.status <> 'Pending' then perform app.fail('This request is already ' || lower(r.status) || '.'); end if;
-  word := case when p_approve then 'approved' else 'rejected' end;
-  if a.role <> 'Admin' then
-    select count(*) into hit from jsonb_array_elements(r.steps) st
-      where st->>'role' <> 'Admin' and st->>'status' = 'Waiting' and app.matches(a, st->>'role', st->>'scope');
-    if hit = 0 then perform app.fail('Nothing here is waiting for your validation.'); end if;
-    if not p_approve and n = '' then perform app.fail('Write why you reject it.'); end if;
-    update app.requests set steps = (select jsonb_agg(case when st->>'role' <> 'Admin' and st->>'status' = 'Waiting' and app.matches(a, st->>'role', st->>'scope')
-        then st || jsonb_build_object('status', case when p_approve then 'Approved' else 'Rejected' end, 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
-        else st end order by i) from jsonb_array_elements(r.steps) with ordinality e(st, i))
-    where id = r.id returning * into r;
-    perform app.notify_user(r.id, app.actor_label(a) || ' ' || word || ' the ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.created_by_user);
-    select * into o from app.offices where id = r.office_id;
-    perform app.log(a, 'REQUEST', o, null, '[]', initcap(word) || ': ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
-    return;
-  end if;
-  -- HO HRM
   select * into o from app.offices where id = r.office_id;
-  if not p_approve then
-    update app.requests set status = 'Rejected', decided_by = app.actor_label(a), decided_at = now(), decision_note = n,
-      steps = (select jsonb_agg(case when st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Rejected', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
-        when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded') else st end order by i) from jsonb_array_elements(r.steps) with ordinality e(st, i))
-    where id = r.id returning * into r;
-    perform app.notify_all(r, 'HO HRM rejected the ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, a);
-    perform app.log(a, 'REQUEST', o, null, '[]', 'Rejected: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
-    return;
-  end if;
   if r.kind = 'HIRE' then
-    select string_agg(app.label(x) || ' (' || s2.name || ')', ', ') into dup from app.staff s2 join app.offices x on x.id = s2.office_id
-      where s2.status = 'Active' and s2.staff_id = r.staff_id;
-    if dup is not null and not p_force then
-      perform app.fail('DUPLICATE: Staff ID ' || r.staff_id || ' is already active at ' || dup || '. Choose "Add anyway" or reject.');
+    select * into d from app.staff where staff_id = r.staff_id order by (status = 'Active') desc limit 1;
+    if d.id is not null then
+      select app.label(x) into dofc from app.offices x where x.id = d.office_id;
+      perform app.fail('Staff ID ' || r.staff_id || ' now belongs to ' || d.name || ' (' || dofc || '). Reject this request and ask for the correct Staff ID.');
     end if;
     if not o.is_active then perform app.fail('This office is deactivated.'); end if;
     s := app.do_hire(a, o, r.payload);
@@ -1166,7 +1249,7 @@ begin
   else
     select * into cur from app.staff where id = r.staff_ref for update;
     if cur.id is null or cur.status <> 'Active' then perform app.fail(r.name || ' is no longer on the active roster. Reject or cancel this request.'); end if;
-    if cur.office_id <> r.office_id then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
+    if cur.office_id <> r.office_id and r.kind <> 'CONFIRM' then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
     if r.kind = 'TRANSFER' then
       select * into t from app.offices where id = r.to_office_id;
       if not t.is_active then perform app.fail('The destination office is deactivated.'); end if;
@@ -1178,17 +1261,92 @@ begin
       update app.requests set payload = payload || jsonb_build_object('effectiveOn', p_effective_on) where id = r.id;
       cur := app.do_remove(a, cur, 'Resigned', r.payload->>'reason', p_effective_on);
       res := cur.id::text;
+    elsif r.kind = 'LEAVE' then
+      perform app.check_leave(cur, r.payload, nullif(r.payload->>'id', '')::uuid, r.id);
+      lv := app.do_leave(a, cur, o, r.payload, false);
+      res := lv.id::text;
+    elsif r.kind = 'CONFIRM' then
+      if cur.employment <> 'Probation' then perform app.fail(r.name || ' is already permanent.'); end if;
+      update app.staff set employment = 'Permanent', confirmed_on = (now() at time zone 'Asia/Dhaka')::date, updated_at = now(), updated_by = app.actor_label(a)
+        where id = cur.id returning * into cur;
+      perform app.stamp(o.id, a);
+      perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Probation', 'to', 'Permanent')),
+        'Confirmed. Probation was ' || coalesce(cur.probation_months::text, '?') || ' months (ended ' || app.fmt_date(cur.probation_end) || ').', r.id::text);
+      res := cur.id::text;
     else
       cur := app.do_remove(a, cur, r.payload->>'reason', r.payload->>'note', (r.payload->>'date')::date);
       res := cur.id::text;
     end if;
   end if;
   update app.requests set status = 'Approved', decided_by = app.actor_label(a), decided_at = now(), decision_note = n, result_ref = res,
-    steps = (select jsonb_agg(case when st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Approved', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
-      when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded', 'note', 'HO HRM validated before this step') else st end order by i)
+    steps = (select jsonb_agg(case
+        when adm and st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Approved', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
+        when adm and st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded', 'note', 'HO HRM validated before this step')
+        else st end order by i)
       from jsonb_array_elements(r.steps) with ordinality e(st, i))
   where id = r.id returning * into r;
-  perform app.notify_all(r, 'HO HRM validated the ' || app.req_text(r) || '. Done.', a);
+  perform app.notify_all(r, case when adm then 'HO HRM' else app.actor_label(a) end || ' validated the ' || app.req_text(r) || '. Done.', a);
+  return r;
+end $$;
+
+/** Approve or reject. HR&Admin and the HO admins give their validation; HO HRM's approval carries it out (overruling any step
+    still waiting or rejected). A rejection waits for HO HRM's final call — except a confirmation, where either "no" ends it
+    (the person simply stays on probation). Leave has no HO HRM step: HR&Admin's approval carries it out. */
+create function public.api_request_act(p_token text, p_id uuid, p_approve boolean, p_note text default '',
+                                       p_effective_on date default null, p_force boolean default false) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r app.requests; n text := btrim(coalesce(p_note, '')); hit int; o app.offices; word text;
+begin
+  select * into r from app.requests where id = p_id for update;
+  if r.id is null then perform app.fail('Request not found.'); end if;
+  if r.status <> 'Pending' then perform app.fail('This request is already ' || lower(r.status) || '.'); end if;
+  word := case when p_approve then 'approved' else 'rejected' end;
+  select * into o from app.offices where id = r.office_id;
+  if a.role <> 'Admin' then
+    select count(*) into hit from jsonb_array_elements(r.steps) st
+      where st->>'role' <> 'Admin' and st->>'status' = 'Waiting' and app.matches(a, st->>'role', st->>'scope');
+    if hit = 0 then perform app.fail('Nothing here is waiting for your validation.'); end if;
+    if not p_approve and n = '' then perform app.fail('Write why you reject it.'); end if;
+    update app.requests set steps = (select jsonb_agg(case when st->>'role' <> 'Admin' and st->>'status' = 'Waiting' and app.matches(a, st->>'role', st->>'scope')
+        then st || jsonb_build_object('status', case when p_approve then 'Approved' else 'Rejected' end, 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
+        else st end order by i) from jsonb_array_elements(r.steps) with ordinality e(st, i))
+    where id = r.id returning * into r;
+    perform app.log(a, 'REQUEST', o, null, '[]', initcap(word) || ': ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
+    if not p_approve and r.kind = 'CONFIRM' then
+      update app.requests set status = 'Rejected', decided_by = app.actor_label(a), decided_at = now(), decision_note = n,
+        steps = (select jsonb_agg(case when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded') else st end order by i)
+          from jsonb_array_elements(r.steps) with ordinality e(st, i))
+      where id = r.id returning * into r;
+      perform app.notify_all(r, app.actor_label(a) || ' did not confirm ' || r.name || ' (' || r.staff_id || '). Stays on probation · ' || n, a);
+      return;
+    end if;
+    if not p_approve then
+      perform app.notify_user(r.id, app.actor_label(a) || ' rejected the ' || app.req_text(r) || ' · ' || n, r.created_by_user);
+      perform app.notify(r.id, app.actor_label(a) || ' rejected the ' || app.req_text(r) || ' · ' || n || '. Waiting for your final call.', 'Admin', null);
+      return;
+    end if;
+    if not exists (select 1 from jsonb_array_elements(r.steps) st where st->>'status' in ('Waiting', 'Rejected') or st->>'role' = 'Admin') then
+      perform app.finish_request(a, r, n, null);
+      return;
+    end if;
+    perform app.notify_user(r.id, app.actor_label(a) || ' approved the ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.created_by_user);
+    if not exists (select 1 from jsonb_array_elements(r.steps) st where st->>'role' <> 'Admin' and st->>'status' in ('Waiting', 'Rejected')) then
+      perform app.notify(r.id, 'Ready for your validation: ' || app.req_text(r) || '.', 'Admin', null);
+    end if;
+    return;
+  end if;
+  -- HO HRM
+  if not p_approve then
+    update app.requests set status = 'Rejected', decided_by = app.actor_label(a), decided_at = now(), decision_note = n,
+      steps = (select jsonb_agg(case when st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Rejected', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
+        when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded') else st end order by i) from jsonb_array_elements(r.steps) with ordinality e(st, i))
+    where id = r.id returning * into r;
+    perform app.notify_all(r, 'HO HRM rejected the ' || app.req_text(r) || case when r.kind = 'CONFIRM' then '. Stays on probation' else '' end
+      || case when n <> '' then ' · ' || n else '' end, a);
+    perform app.log(a, 'REQUEST', o, null, '[]', 'Rejected: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
+    return;
+  end if;
+  perform app.finish_request(a, r, n, p_effective_on);
 end $$;
 
 /** Cancel a waiting request: HO HRM always; the person who started it only while nobody else has acted on it. */
@@ -1224,6 +1382,9 @@ begin
   if r.status <> 'Approved' then perform app.fail('Only finished (approved) requests can be undone.'); end if;
   if r.kind = 'TRANSFER' then
     perform app.undo_transfer(a, r.result_ref::uuid);
+  elsif r.kind = 'LEAVE' then
+    if nullif(r.payload->>'id', '') is not null then perform app.fail('This changed an existing leave. Change it again on the Leave page instead.'); end if;
+    perform public.api_close_leave(p_token, r.result_ref::uuid, null);
   else
     select * into cur from app.staff where id = r.result_ref::uuid for update;
     if cur.id is null then perform app.fail('Staff record not found.'); end if;
@@ -1231,6 +1392,10 @@ begin
     if r.kind = 'HIRE' then
       if cur.status <> 'Active' then perform app.fail(cur.name || ' is no longer active; nothing to undo.'); end if;
       cur := app.do_remove(a, cur, 'Added by mistake', 'New hire undone by HO HRM', (now() at time zone 'Asia/Dhaka')::date);
+    elsif r.kind = 'CONFIRM' then
+      update app.staff set employment = 'Probation', confirmed_on = null, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+      perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Permanent', 'to', 'Probation')),
+        'Confirmation undone by HO HRM. Back on probation.', r.id::text);
     else
       if cur.status <> 'Removed' then perform app.fail(cur.name || ' is already back on the roster.'); end if;
       if not o.is_active then perform app.fail('The office is closed; reopen it first.'); end if;
@@ -1264,11 +1429,133 @@ create function app.my_notices(a app.actor) returns setof app.notices language s
     order by n.request_id, n.text, n.id desc) x
   order by x.id desc limit 80 $$;
 
-create function public.api_notices_read(p_token text) returns void
+/** Mark notifications read: the ones given (opened one by one), or all of mine (p_ids null). */
+create function public.api_notices_read(p_token text, p_ids bigint[] default null) returns void
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token);
 begin
-  insert into app.notice_reads (user_id, notice_id) select a.user_id, n.id from app.my_notices(a) n on conflict do nothing;
+  insert into app.notice_reads (user_id, notice_id) select a.user_id, n.id from app.my_notices(a) n
+    where p_ids is null or n.id = any(p_ids) on conflict do nothing;
+end $$;
+
+-- ---- probation and confirmation (v2.3) -------------------------------------------------------------------------------
+/** Opens the confirmation request for everyone whose probation ends within 30 days (once per probation period).
+    Runs when anyone loads the site, and from the keep-alive job. */
+create function app.sweep_probations() returns int language plpgsql as $$
+declare x record; o app.offices; r app.requests; sys app.actor; n int := 0;
+begin
+  if not exists (select 1 from app.staff where status = 'Active' and employment = 'Probation' and probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30) then
+    return 0;
+  end if;
+  perform pg_advisory_xact_lock(424242);
+  sys := row('system', 'system', 'System', 'System', null, null, null, null, false, '{}'::text[])::app.actor;
+  for x in select s.* from app.staff s
+      where s.status = 'Active' and s.employment = 'Probation' and s.probation_end is not null
+        and s.probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30
+        and not exists (select 1 from app.requests q where q.kind = 'CONFIRM' and q.staff_ref = s.id and q.status <> 'Undone'
+          and q.payload->>'probationEnd' = app.ymd(s.probation_end)) loop
+    select * into o from app.offices where id = x.office_id;
+    insert into app.requests (kind, staff_ref, staff_id, name, designation, program, office_id, payload, steps, created_by)
+    values ('CONFIRM', x.id, x.staff_id, x.name, x.designation, x.program, o.id,
+      jsonb_build_object('probationEnd', app.ymd(x.probation_end), 'joinedOn', app.ymd(x.joined_on), 'months', x.probation_months,
+        'formDue', app.ymd(x.probation_end - 7)),
+      app.chain('CONFIRM', o), 'System (probation ends ' || app.fmt_date(x.probation_end) || ')')
+    returning * into r;
+    perform app.notify_all(r, 'Confirmation due: ' || app.req_text(r) || '.', sys);
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+/** Confirmation admin / HO HRM: open a confirmation request now (e.g. again after a "no"). */
+create function public.api_confirm_start(p_token text, p_ref uuid) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); st app.staff; o app.offices; r app.requests;
+begin
+  if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null)) then perform app.fail('Only the Confirmation admin or HO HRM can do this.'); end if;
+  select * into st from app.staff where id = p_ref;
+  if st.id is null or st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  if st.employment <> 'Probation' then perform app.fail(st.name || ' is not on probation.'); end if;
+  if exists (select 1 from app.requests q where q.kind = 'CONFIRM' and q.status = 'Pending' and q.staff_ref = st.id) then
+    perform app.fail('A confirmation for ' || st.name || ' is already open.');
+  end if;
+  select * into o from app.offices where id = st.office_id;
+  r := app.new_request(a, 'CONFIRM', st, o, null,
+    jsonb_build_object('probationEnd', app.ymd(st.probation_end), 'joinedOn', app.ymd(st.joined_on), 'months', st.probation_months,
+      'formDue', app.ymd(greatest(st.probation_end - 7, (now() at time zone 'Asia/Dhaka')::date + 7))),
+    app.chain('CONFIRM', o));
+  perform app.notify_all(r, 'Confirmation opened by ' || app.actor_label(a) || ': ' || app.req_text(r) || '.', a);
+  perform app.log(a, 'REQUEST', o, st, '[]', 'Confirmation opened: ' || app.req_text(r), r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
+end $$;
+
+-- ---- files (confirmation evaluation forms) ---------------------------------------------------------------------------
+create function app.j_file(f app.files) returns jsonb language sql immutable as $$
+  select jsonb_build_object('id', f.id, 'requestId', f.request_id, 'staffRef', f.staff_ref, 'kind', f.kind, 'name', f.name,
+    'size', f.size, 'uploadedBy', f.uploaded_by, 'uploadedByUser', f.uploaded_by_user, 'uploadedAt', app.iso(f.uploaded_at)) $$;
+/** Who may see a request's files: HO HRM, the Confirmation and Hiring admins, and anyone who can see the office. */
+create function app.can_see_files(a app.actor, r app.requests) returns boolean language sql stable as $$
+  select a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null) or app.matches(a, 'HO_HIRING', null)
+    or exists (select 1 from app.offices o where o.id = r.office_id and app.can_view(a, o)) $$;
+
+/** Upload an Excel form to a confirmation. BLANK: the Confirmation admin (or HO HRM). FILLED: the head of the person's office
+    (BM / AM / RM), the Confirmation admin or HO HRM. Up to 5 MB. */
+create function public.api_file_upload(p_token text, p_request_id uuid, p_kind text, p_name text, p_b64 text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r app.requests; o app.offices; bin bytea; nm text := btrim(coalesce(p_name, '')); f app.files; mime text;
+begin
+  select * into r from app.requests where id = p_request_id;
+  if r.id is null or r.kind <> 'CONFIRM' then perform app.fail('Confirmation not found.'); end if;
+  if r.status <> 'Pending' then perform app.fail('This confirmation is already ' || lower(r.status) || '.'); end if;
+  select * into o from app.offices where id = r.office_id;
+  if p_kind = 'BLANK' then
+    if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null)) then perform app.fail('Only the Confirmation admin sends the blank form.'); end if;
+  elsif p_kind = 'FILLED' then
+    if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null) or app.matches(a, app.head_role(o), app.scope_of(app.head_role(o), o))) then
+      perform app.fail('The filled form is sent back by the ' || case app.head_role(o) when 'BM' then 'Branch Manager' when 'AM' then 'Area Manager' else 'Regional Manager' end || '.');
+    end if;
+  else perform app.fail('Unknown file type.'); end if;
+  if lower(nm) !~ '\.(xlsx|xls|xlsm)$' then perform app.fail('Only Excel files (.xlsx, .xls, .xlsm) can be uploaded.'); end if;
+  bin := decode(coalesce(p_b64, ''), 'base64');
+  if length(bin) = 0 then perform app.fail('The file is empty.'); end if;
+  if length(bin) > 5 * 1024 * 1024 then perform app.fail('The file is larger than 5 MB.'); end if;
+  mime := case when lower(nm) like '%.xls' then 'application/vnd.ms-excel'
+    when lower(nm) like '%.xlsm' then 'application/vnd.ms-excel.sheet.macroEnabled.12'
+    else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' end;
+  insert into app.files (request_id, staff_ref, kind, name, mime, size, data, uploaded_by, uploaded_by_user)
+  values (r.id, r.staff_ref, p_kind, nm, mime, length(bin), bin, app.actor_label(a), a.user_id) returning * into f;
+  if p_kind = 'BLANK' then
+    perform app.notify(r.id, 'Confirmation form for ' || r.name || ' (' || r.staff_id || ') is ready: download it, have it filled and upload it back'
+      || coalesce(' by ' || app.fmt_date((r.payload->>'formDue')::date), '') || '.', app.head_role(o), app.scope_of(app.head_role(o), o));
+  else
+    perform app.notify(r.id, app.actor_label(a) || ' sent back the filled confirmation form for ' || r.name || ' (' || r.staff_id || ').', 'HO_CONFIRM', null);
+  end if;
+  perform app.log(a, 'FILE', o, null, '[]', case p_kind when 'BLANK' then 'Confirmation form sent: ' else 'Filled confirmation form sent back: ' end
+    || nm || ' (' || r.name || ', ' || r.staff_id || ')', r.id::text);
+  return app.j_file(f);
+end $$;
+
+create function public.api_file_get(p_token text, p_id uuid) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); f app.files; r app.requests;
+begin
+  select * into f from app.files where id = p_id;
+  if f.id is null then perform app.fail('File not found.'); end if;
+  select * into r from app.requests where id = f.request_id;
+  if not app.can_see_files(a, r) then perform app.fail('You cannot open this file.'); end if;
+  return jsonb_build_object('name', f.name, 'mime', f.mime, 'b64', encode(f.data, 'base64'));
+end $$;
+
+create function public.api_file_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); f app.files; r app.requests;
+begin
+  select * into f from app.files where id = p_id;
+  if f.id is null then perform app.fail('File not found.'); end if;
+  select * into r from app.requests where id = f.request_id;
+  if r.status <> 'Pending' then perform app.fail('The confirmation is finished; its files stay.'); end if;
+  if not (a.role = 'Admin' or f.uploaded_by_user = a.user_id) then perform app.fail('Only the person who uploaded it (or HO HRM) can delete it.'); end if;
+  delete from app.files where id = f.id;
 end $$;
 
 -- ---------------------------------------------------------------------------------------- admin: logins
@@ -1281,7 +1568,7 @@ begin
       jsonb_build_object(
         'user', jsonb_build_object('id', u.id, 'username', u.username, 'password', case when coalesce(u.role, app.role_for(s.designation, o.type)) <> 'Staff' then app.current_pw(u, s) else '' end, 'passwordIsDefault', u.password_hash is null,
           'fullName', coalesce(s.name, u.full_name), 'staffRef', u.staff_ref, 'role', u.role, 'regionId', u.region_id, 'areaId', u.area_id,
-          'officeId', u.office_id, 'isActive', u.is_active),
+          'officeId', u.office_id, 'isActive', u.is_active, 'hoRoles', to_jsonb(u.ho_roles)),
         'passwordChangedAt', app.iso(u.pw_changed_at),
         'staff', case when s.id is null then null else app.j_staff(s) end,
         'office', case when o.id is null then null else app.j_office(o) end,
@@ -1307,6 +1594,8 @@ language plpgsql security definer set search_path = app, public, extensions as $
 declare a app.actor := app.require_admin(p_token); prev app.users; uname text := lower(btrim(coalesce(p_input->>'username', '')));
   r text := p_input->>'role'; reg text; ar text; off text; o app.offices; pw text := btrim(coalesce(p_input->>'password', ''));
   act boolean := coalesce((p_input->>'isActive')::boolean, true); uid text;
+  hr text[] := coalesce((select array_agg(x order by x) from jsonb_array_elements_text(coalesce(p_input->'hoRoles', '[]')) x
+    where x in ('HIRING', 'TRANSFER', 'RESIGN', 'CONFIRM')), '{}');
 begin
   if uname !~ '^[a-z0-9._-]{3,40}$' then perform app.fail('Username: 3–40 characters, letters, digits, dot, dash or underscore.'); end if;
   if app.norm(p_input->>'fullName') = '' then perform app.fail('Full name is required.'); end if;
@@ -1324,14 +1613,19 @@ begin
   if pw <> '' and length(pw) < 6 then perform app.fail('Password: at least 6 characters.'); end if;
   if prev.id = a.user_id and (not act or r <> 'Admin') then perform app.fail('You cannot deactivate or demote your own account.'); end if;
   uid := coalesce(prev.id, 'u-' || gen_random_uuid());
-  insert into app.users (id, username, password_hash, full_name, role, region_id, area_id, office_id, is_active, must_change, pw_copy, pw_changed_at)
+  if r <> 'HO' then hr := '{}'; end if;
+  insert into app.users (id, username, password_hash, full_name, role, region_id, area_id, office_id, is_active, must_change, pw_copy, pw_changed_at, ho_roles)
   values (uid, uname, case when pw <> '' then app.hash(pw) else prev.password_hash end, app.norm(p_input->>'fullName'), r, reg, ar, off, act,
-    false, case when pw <> '' then app.pw_seal(pw) else prev.pw_copy end, case when pw <> '' then null else prev.pw_changed_at end)
+    false, case when pw <> '' then app.pw_seal(pw) else prev.pw_copy end, case when pw <> '' then null else prev.pw_changed_at end, hr)
   on conflict (id) do update set username = excluded.username, password_hash = excluded.password_hash, must_change = excluded.must_change,
     pw_copy = excluded.pw_copy, pw_changed_at = excluded.pw_changed_at, full_name = excluded.full_name,
-    role = excluded.role, region_id = excluded.region_id, area_id = excluded.area_id, office_id = excluded.office_id, is_active = excluded.is_active;
+    role = excluded.role, region_id = excluded.region_id, area_id = excluded.area_id, office_id = excluded.office_id, is_active = excluded.is_active,
+    ho_roles = excluded.ho_roles;
   perform app.log(a, 'USER_ADMIN', null, null,
-    case when prev.id is not null and prev.role <> r then jsonb_build_array(jsonb_build_object('field', 'Role', 'from', app.role_label(prev.role), 'to', app.role_label(r))) else '[]' end,
+    case when prev.id is not null and prev.role <> r then jsonb_build_array(jsonb_build_object('field', 'Role', 'from', app.role_label(prev.role), 'to', app.role_label(r)))
+      when prev.id is not null and prev.ho_roles is distinct from hr then jsonb_build_array(jsonb_build_object('field', 'HO admin roles',
+        'from', coalesce(nullif(array_to_string(prev.ho_roles, ', '), ''), 'none'), 'to', coalesce(nullif(array_to_string(hr, ', '), ''), 'none')))
+      else '[]' end,
     case when prev.id is null then 'Created' else 'Updated' end || ' login ' || uname || ' — ' || app.role_label(r));
 end $$;
 
@@ -1382,7 +1676,9 @@ begin
   return coalesce((select jsonb_agg(jsonb_build_object(
       'username', u.username, 'name', u.full_name, 'designation', '', 'program', '', 'office', 'Head Office', 'officeType', 'Head Office',
       'area', '', 'region', '', 'role', u.role, 'password', app.current_pw(u, nos), 'passwordSource', app.current_pw_source(u, nos),
-      'passwordChangedAt', app.iso(u.pw_changed_at), 'note', '') order by u.role, u.username)
+      'passwordChangedAt', app.iso(u.pw_changed_at),
+      'note', coalesce(nullif(array_to_string(array(select case x when 'HIRING' then 'Hiring admin' when 'TRANSFER' then 'Transfer admin'
+        when 'RESIGN' then 'Resign admin' when 'CONFIRM' then 'Confirmation admin' end from unnest(u.ho_roles) x), ', '), ''), '')) order by u.role, u.username)
     from app.users u where u.staff_ref is null and u.role is not null and u.is_active), '[]')
   || coalesce((select jsonb_agg(jsonb_build_object(
       'username', u.username, 'name', s.name, 'designation', s.designation, 'program', s.program, 'office', app.label(o), 'officeType', o.type,
@@ -1531,7 +1827,7 @@ begin
   if p_mode = 'replace' then
     -- "where true": Supabase refuses a DELETE with no WHERE clause (safeupdate)
     delete from app.leaves where true; delete from app.transfers where true;
-    delete from app.requests where true; delete from app.notices where true; delete from app.notice_reads where true;
+    delete from app.requests where true; delete from app.notices where true; delete from app.notice_reads where true; delete from app.files where true;
     delete from app.users where staff_ref is not null;
     delete from app.staff where true; delete from app.offices where true; delete from app.areas where true; delete from app.regions where true;
   end if;
@@ -1589,14 +1885,18 @@ begin
     'transfers', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.transfers x),
     'leaves', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.leaves x),
     'requests', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.requests x),
+    'files', (select coalesce(jsonb_agg(to_jsonb(x) - 'data'), '[]') from app.files x),
     'activity', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.activity x),
     'meta', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.meta x where x.key <> 'pwkey'));
 end $$;
 
 -- Keep-alive: a free Supabase project pauses after about a week with no use. The GitHub "keep-alive"
 -- workflow calls this every 3 days. It reads one value and returns; no login, no data shown.
-create function public.api_ping() returns text language sql stable security definer set search_path = app, public as $$
-  select 'ok ' || coalesce((select value::text from app.meta where key = 'version'), '0') $$;
+create function public.api_ping() returns text language plpgsql security definer set search_path = app, public as $$
+begin
+  perform app.sweep_probations();  -- opens confirmations that fell due, even if nobody signed in
+  return 'ok ' || coalesce((select value::text from app.meta where key = 'version'), '0');
+end $$;
 
 -- ---------------------------------------------------------------------------------------- permissions
 revoke all on all tables in schema app from public;

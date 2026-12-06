@@ -1,11 +1,14 @@
 // Helpers for requests (v2.2): who is waiting, what to show on the roster, who may cancel.
 import { stepIsMine } from '../data/scope';
-import type { Actor, RequestKind, RequestStatus, StaffRequest } from '../data/types';
-import { fmtDate } from './util';
+import type { Actor, RequestKind, RequestStatus, Staff, StaffRequest } from '../data/types';
+import { fmtDate, todayYmd } from './util';
 
-export const KIND_LABEL: Record<RequestKind, string> = { HIRE: 'New hire', TRANSFER: 'Transfer', RESIGN: 'Resignation', REMOVE: 'Removal' };
+export const KIND_LABEL: Record<RequestKind, string> = {
+  HIRE: 'New hire', TRANSFER: 'Transfer', RESIGN: 'Resignation', REMOVE: 'Removal', LEAVE: 'Leave', CONFIRM: 'Confirmation',
+};
 export const KIND_CHIP: Record<RequestKind, string> = {
   HIRE: 'bg-ok/10 text-ok', TRANSFER: 'bg-pme/10 text-pme', RESIGN: 'bg-danger-soft text-danger', REMOVE: 'bg-warn-soft text-warn',
+  LEAVE: 'bg-sunken text-ink', CONFIRM: 'bg-brand-soft text-brand',
 };
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   Pending: 'Waiting', Approved: 'Done', Rejected: 'Rejected', Cancelled: 'Cancelled', Undone: 'Undone',
@@ -36,9 +39,20 @@ export function progress(r: StaffRequest): string {
   return `${done} of ${r.steps.length}`;
 }
 
-/** Open transfer / resignation / removal per person (one at a time). */
+/** Open transfer / resignation / removal per person (one at a time; the buttons hide while one is open). */
 export function openRequestMap(list: StaffRequest[]): Map<string, StaffRequest> {
-  return new Map(list.filter((r) => r.status === 'Pending' && r.kind !== 'HIRE' && r.staffRef).map((r) => [r.staffRef!, r]));
+  return new Map(list.filter((r) => r.status === 'Pending' && (r.kind === 'TRANSFER' || r.kind === 'RESIGN' || r.kind === 'REMOVE') && r.staffRef).map((r) => [r.staffRef!, r]));
+}
+/** Waiting requests of one kind per person (leave, confirmation). */
+export function pendingByStaff(list: StaffRequest[], kind: RequestKind): Map<string, StaffRequest> {
+  return new Map(list.filter((r) => r.status === 'Pending' && r.kind === kind && r.staffRef).map((r) => [r.staffRef!, r]));
+}
+
+/** "On probation until …" (or "deadline exceeded") while someone is on probation; '' otherwise. */
+export function probationRemark(s: Staff): string {
+  if (s.employment !== 'Probation') return '';
+  if (!s.probationEnd) return 'On probation';
+  return s.probationEnd < todayYmd() ? `On probation — deadline exceeded (ended ${fmtDate(s.probationEnd)})` : `On probation until ${fmtDate(s.probationEnd)}`;
 }
 
 /** What a waiting request looks like in the roster's remarks. */
@@ -47,7 +61,9 @@ export function requestRemark(r: StaffRequest): string {
     case 'TRANSFER': return `Transfer to ${r.toOfficeName} requested ${fmtDate(r.createdAt)} · ${progress(r)} validations`;
     case 'RESIGN': return `Resignation applied on ${fmtDate(r.payload.appliedOn)} · ${progress(r)} validations`;
     case 'REMOVE': return `Removal requested (${r.payload.reason}) · waiting for HO HRM`;
-    default: return `New hire waiting for HO HRM`;
+    case 'LEAVE': return `Leave pending: ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)} (${r.payload.category}) · waiting for HR&Admin`;
+    case 'CONFIRM': return `Confirmation open · ${progress(r)} validations`;
+    default: return `New hire · ${progress(r)} validations`;
   }
 }
 
@@ -57,6 +73,8 @@ export function requestWhat(r: StaffRequest): string {
     case 'TRANSFER': return `${r.officeName} → ${r.toOfficeName}${r.payload.toDesignation && r.payload.toDesignation !== r.payload.fromDesignation ? ` as ${r.payload.toDesignation}` : ''} · effective ${fmtDate(r.payload.effectiveDate)}`;
     case 'RESIGN': return `${r.officeName} · applied ${fmtDate(r.payload.appliedOn)}${r.payload.effectiveOn ? ` · leaves ${fmtDate(r.payload.effectiveOn)}` : ''} · ${r.payload.reason ?? ''}`;
     case 'REMOVE': return `${r.officeName} · ${r.payload.reason}${r.payload.note ? ` — ${r.payload.note}` : ''} · effective ${fmtDate(r.payload.date)}`;
+    case 'LEAVE': return `${r.officeName} · ${r.payload.category} (${r.payload.type}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
+    case 'CONFIRM': return `${r.officeName} · probation ends ${fmtDate(r.payload.probationEnd)} · form due ${fmtDate(r.payload.formDue)}`;
     default: return `${r.officeName} · ${r.designation}${r.payload.duplicateAt ? ` · Staff ID already at ${r.payload.duplicateAt}` : ''}`;
   }
 }

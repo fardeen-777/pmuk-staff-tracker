@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, type AdminTab } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, Tabs } from '../components/ui';
-import { ROLE_LABEL, type Designation, type DesignationLevel, type Office, type Role, type User } from '../data/types';
+import { HO_ROLE_LABEL, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
 import { OfficeSelect } from '../components/StaffDialogs';
 import { guessAbbr } from '../data/designations';
 import { roleForStaff } from '../data/scope';
@@ -97,7 +97,7 @@ function UsersTab() {
         </div>
       </div>
       <p className="mb-2 text-xs text-muted">
-        Regional Managers, HR&Admin at Region Offices, Area Managers and Branch Managers sign in with their Staff ID; the role comes from the designation and follows the person on transfer or promotion. Other staff have no login. HO Users see every office and can do roster work, transfers and open offices, but not the Admin pages. Use “New HO login” for them. When someone changes their password you get a notification, and the password column and the login list show the new one.
+        Regional Managers, HR&Admin at Region Offices, Area Managers and Branch Managers sign in with their Staff ID; the role comes from the designation and follows the person on transfer or promotion. Other staff have no login. HO Users see every office and can open offices, but not the Admin pages; tick their admin roles (Hiring, Transfer, Resign, Confirmation) with Edit. Use “New HO login” for them. When someone changes their password you get a notification, and the password column and the login list show the new one.
       </p>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
@@ -112,6 +112,7 @@ function UsersTab() {
                   <td className="min-w-[11rem]">{r.staff ? <>{r.staff.designation}<div className="text-xs text-muted">{r.office ? model.label(r.office) : ''}</div></> : <span className="text-muted">HO login</span>}</td>
                   <td className="whitespace-nowrap">
                     <span className="font-semibold">{r.role ? ROLE_LABEL[r.role] : '—'}</span>
+                    {!!u.hoRoles?.length && <div className="text-xs text-brand">{u.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(', ')}</div>}
                     {r.staff && u.role && <div className="text-xs text-warn">set by Admin</div>}
                   </td>
                   <td className="min-w-[8rem]">{r.scope}</td>
@@ -151,12 +152,20 @@ function UsersTab() {
   );
 }
 
+const HO_ROLE_HINT: Record<HoRole, string> = {
+  HIRING: 'Validates new hires; sees Probations; told about confirmations',
+  TRANSFER: 'Validates transfers',
+  RESIGN: 'Validates resignations; can start a BM / AM / RM resignation',
+  CONFIRM: 'Sends confirmation forms and validates confirmations; sees Probations',
+};
+
 function UserForm({ user, onClose }: { user: User | null; onClose: () => void }) {
   const { model } = useApp();
   const act = useAction();
   const [v, setV] = useState({
     username: user?.username ?? '', fullName: user?.fullName ?? '', role: (user?.role ?? 'HO') as Role,
     regionId: user?.regionId ?? '', areaId: user?.areaId ?? '', officeId: user?.officeId ?? '', isActive: user?.isActive ?? true, password: '',
+    hoRoles: (user?.hoRoles ?? []) as HoRole[],
   });
   const set = (p: Partial<typeof v>) => setV((x) => ({ ...x, ...p }));
   const save = async () => {
@@ -180,7 +189,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
         </div>
         <Field label="Role" htmlFor="u-role">
           <select id="u-role" className="input" value={v.role} onChange={(e) => set({ role: e.target.value as Role })}>
-            <option value="HO">HO User — every office, roster work, transfers, opening offices</option>
+            <option value="HO">HO User — every office, opening offices, admin roles below</option>
             <option value="HRA">HR&Admin — transfers only</option>
             <option value="Admin">Admin — HO HRM, everything</option>
             <option value="RM">Regional Manager — one Region</option>
@@ -188,6 +197,20 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
             <option value="BM">Branch Manager — one branch</option>
           </select>
         </Field>
+        {v.role === 'HO' && (
+          <fieldset className="rounded-md border border-line p-3">
+            <legend className="px-1 text-sm font-medium">Admin roles</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(Object.keys(HO_ROLE_LABEL) as HoRole[]).map((k) => (
+                <label key={k} className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" className="mt-0.5 h-4 w-4" checked={v.hoRoles.includes(k)}
+                    onChange={(e) => set({ hoRoles: e.target.checked ? [...v.hoRoles, k] : v.hoRoles.filter((x) => x !== k) })} />
+                  <span><span className="font-medium">{HO_ROLE_LABEL[k]}</span><span className="block text-xs text-muted">{HO_ROLE_HINT[k]}</span></span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         {(v.role === 'RM' || v.role === 'HRA') && (
           <Field label="Region" htmlFor="u-region" hint={v.role === 'HRA' ? 'Leave empty for all Regions (HO).' : undefined}>
             <select id="u-region" className="input" value={v.regionId} onChange={(e) => set({ regionId: e.target.value })}>

@@ -18,6 +18,8 @@ const VERB: Record<Activity['action'], string> = {
   RESIGN: 'updated the resignation of',
   PASSWORD: 'changed their password',
   REQUEST: 'updated a request:',
+  CONFIRM: 'confirmed',
+  FILE: 'sent a file:',
 };
 
 const TAG: Record<Activity['action'], string> = {
@@ -25,6 +27,7 @@ const TAG: Record<Activity['action'], string> = {
   REVIEWED: 'bg-brand-soft text-brand', LOGIN: 'bg-sunken text-muted', USER_ADMIN: 'bg-warn-soft text-warn',
   IMPORT: 'bg-warn-soft text-warn', OFFICE_ADMIN: 'bg-warn-soft text-warn', SETTINGS: 'bg-warn-soft text-warn',
   RESIGN: 'bg-danger-soft text-danger', PASSWORD: 'bg-sunken text-muted', REQUEST: 'bg-warn-soft text-warn',
+  CONFIRM: 'bg-brand-soft text-brand', FILE: 'bg-sunken text-muted',
 };
 
 const q = (s: string) => (s === '' ? '""' : `"${s}"`);

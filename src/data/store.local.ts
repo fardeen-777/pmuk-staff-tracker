@@ -6,8 +6,8 @@
 // ============================================================================
 
 import type {
-  Activity, ActionType, Actor, Area, Change, Designation, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region, Resignation, Role,
-  Settings, Staff, StaffRequest, Transfer, User,
+  Activity, ActionType, Actor, Area, Change, Designation, Employment, FileRec, HoRole, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region,
+  Resignation, Role, Settings, Staff, StaffRequest, Transfer, User,
 } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
 import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } from './backend';
@@ -313,6 +313,7 @@ export interface Model {
   leaves: Leave[]; // of people in scope, or recorded at an office in scope
   requests: StaffRequest[]; // requests about people / offices in scope, or that wait for this person
   notices: Notice[]; // this person's notifications (database mode)
+  files: FileRec[]; // confirmation forms (database mode)
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -356,6 +357,7 @@ export async function loadModel(): Promise<Model> {
     // browser mode keeps only resignations (validated by the Admin alone); shown in the same shape as database requests
     requests: s.resignations.filter((r) => staffIds.has(r.staffRef) || inScope(r.officeId)).map(resignAsRequest),
     notices: [],
+    files: [],
     designations: s.designations,
     settings: s.settings,
     unread: admin ? s.activity.filter((x) => !x.readByAdmin).length : 0,
@@ -512,6 +514,9 @@ export interface StaffInput {
   program: Program | '';
   remarks: string;
   dob: string; // yyyy-mm-dd or ''
+  joinedOn?: string; // yyyy-mm-dd or ''; required for a new hire
+  employment?: Employment;
+  probationMonths?: number | null;
 }
 
 function allowedDesignations(s: Snapshot, o: Office): string[] {
@@ -578,7 +583,7 @@ export async function addStaff(officeId: string, input: StaffInput & { force?: b
   return { applied: true };
 }
 
-const FIELD_LABEL: Record<keyof StaffInput, string> = {
+const FIELD_LABEL: Record<'staffId' | 'name' | 'designation' | 'program' | 'remarks' | 'dob', string> = {
   staffId: 'Staff ID', name: 'Name', designation: 'Designation', program: 'PME / PMF', remarks: 'Remarks', dob: 'Date of birth',
 };
 
@@ -590,13 +595,13 @@ export async function updateStaff(ref: string, input: StaffInput): Promise<void>
     const o = await editableOffice(t, cur.officeId, a);
     const v = validate(s, o, input, cur);
     const changes: Change[] = [];
-    (Object.keys(FIELD_LABEL) as (keyof StaffInput)[]).forEach((k) => {
+    (Object.keys(FIELD_LABEL) as (keyof typeof FIELD_LABEL)[]).forEach((k) => {
       const before = String((k === 'dob' ? cur.dob : cur[k]) ?? '');
       const after = String(v[k] ?? '');
       if (before !== after) changes.push({ field: FIELD_LABEL[k], from: k === 'dob' ? fmtDate(before) : before, to: k === 'dob' ? fmtDate(after) : after });
     });
     if (!changes.length) return [];
-    const next: Staff = { ...cur, ...v, dob: v.dob || null, updatedAt: nowIso(), updatedBy: actorLabel(a) };
+    const next: Staff = { ...cur, ...v, dob: v.dob || null, joinedOn: v.joinedOn || cur.joinedOn, employment: cur.employment, probationMonths: cur.probationMonths, updatedAt: nowIso(), updatedBy: actorLabel(a) };
     t.put('staff', next);
     // a Staff ID change renames the login too
     if (cur.staffId !== next.staffId) {
@@ -736,7 +741,7 @@ export interface LeaveInput {
 
 export const leaveText = (l: Pick<Leave, 'from' | 'to'>) => `On leave from ${fmtDate(l.from)} to ${fmtDate(l.to)}`;
 
-export async function saveLeave(i: LeaveInput): Promise<void> {
+export async function saveLeave(i: LeaveInput): Promise<ActResult> {
   const { a, s } = await who();
   if (!i.from || !i.to) fail('Choose the first and last day of leave.');
   if (i.to < i.from) fail('The last day is before the first day.');
@@ -780,6 +785,7 @@ export async function saveLeave(i: LeaveInput): Promise<void> {
     t.put('activity', x);
     return [x.id];
   });
+  return { applied: true };
 }
 
 /** End a leave early (back to work) or cancel it altogether. */
@@ -917,7 +923,14 @@ export async function undoRequest(_id: string): Promise<void> {
 export async function undoTransfer(_id: string): Promise<void> {
   fail('Undo works in the database version.');
 }
-export async function markNoticesRead(): Promise<void> { /* browser mode has no notifications */ }
+export async function markNoticesRead(_ids?: number[]): Promise<void> { void _ids; /* browser mode has no notifications */ }
+
+// ---------------------------------------------------------------- confirmations & files (shared database only)
+const DB_ONLY = 'This works only with the shared database.';
+export async function startConfirmation(_ref: string): Promise<ActResult> { void _ref; return fail(DB_ONLY); }
+export async function uploadFile(_requestId: string, _kind: FileRec['kind'], _file: File): Promise<FileRec> { void _requestId; void _kind; void _file; return fail(DB_ONLY); }
+export async function downloadFile(_id: string): Promise<{ name: string; mime: string; blob: Blob }> { void _id; return fail(DB_ONLY); }
+export async function deleteFile(_id: string): Promise<void> { void _id; return fail(DB_ONLY); }
 
 // ---------------------------------------------------------------- admin: users
 const requireAdmin = async () => {
@@ -968,6 +981,7 @@ export interface ManualUserInput {
   officeId: string | null;
   isActive: boolean;
   password?: string;
+  hoRoles?: HoRole[];
 }
 
 /** Accounts not tied to a staff record (HO Admin, HO HR&Admin officers…). */
@@ -1354,7 +1368,7 @@ export async function demoLogins(): Promise<{ role: string; username: string; pa
   const out: { role: string; username: string; password: string; who: string }[] = [];
   const admin = s.users.find((u) => u.username === 'admin' && u.password === 'Admin@2026');
   if (admin) out.push({ role: 'Admin', username: 'admin', password: 'Admin@2026', who: 'HO HRM' });
-  const ho = s.users.find((u) => u.role === 'HO' && !u.staffRef && u.isActive && u.username === 'lamisha');
+  const ho = s.users.find((u) => u.role === 'HO' && !u.staffRef && u.isActive && u.username === 'ho.demo');
   if (ho) out.push({ role: 'HO User', username: ho.username, password: ho.password, who: `${ho.fullName}, Head Office` });
   for (const p of pick) {
     const st = s.staff.find((x) => x.status === 'Active' && x.staffId.startsWith('09') && p.match(x, s.officeById.get(x.officeId)!));

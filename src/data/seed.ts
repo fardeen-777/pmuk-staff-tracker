@@ -161,10 +161,10 @@ export function buildDemoSeed(): SeedData {
       staffRef: null, role: 'Admin', regionId: null, areaId: null, officeId: null, isActive: true,
     },
     {
-      id: 'u-lamisha', username: 'lamisha', password: 'LNR@2026', passwordIsDefault: false, fullName: 'Lamisha Noor',
-      staffRef: null, role: 'HO', regionId: null, areaId: null, officeId: null, isActive: true,
+      id: 'u-ho-demo', username: 'ho.demo', password: 'HoDemo@2026', passwordIsDefault: false, fullName: 'HO User (demo)',
+      staffRef: null, role: 'HO', regionId: null, areaId: null, officeId: null, isActive: true, hoRoles: ['HIRING', 'CONFIRM'],
     },
-    ...buildStaffUsers(staff, defaultDesignations(), new Set(['admin', 'lamisha'])),
+    ...buildStaffUsers(staff, defaultDesignations(), new Set(['admin', 'ho.demo'])),
   ];
 
   // Two past transfers (HR&Admin) and some leave, so those pages have history
