@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.3)
+# PMUK Staff Tracker (v2.3.1)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -63,6 +63,10 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 | `src/lib/excel.ts` | SheetJS export; Staff IDs written as text cells. |
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
+
+## What changed in v2.3.1
+
+- **Colour palettes** (palette button next to the sun / moon): Paddy green (default), Neel indigo, Slate, High contrast — each with light and dark. Saved per device. PME / PMF and status colours keep their meaning in every palette.
 
 ## What changed in v2.3
 

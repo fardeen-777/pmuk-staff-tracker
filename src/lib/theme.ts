@@ -26,3 +26,31 @@ export function setTheme(t: Theme) {
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem(KEY, t); } catch { /* private window: works for this visit only */ }
 }
+
+// Colour palettes (v2.3.1), on <html data-palette="…">; Paddy green is the default (no attribute).
+export type Palette = 'paddy' | 'neel' | 'slate' | 'contrast';
+const PKEY = 'pmuk.palette';
+export const PALETTES: { id: Palette; name: string; hint: string; swatch: [string, string] }[] = [
+  { id: 'paddy', name: 'Paddy green', hint: 'The PMUK default', swatch: ['#16654E', '#F5F7F3'] },
+  { id: 'neel', name: 'Neel indigo', hint: 'Deep indigo, after Bengal’s old dye', swatch: ['#373087', '#F4F5FA'] },
+  { id: 'slate', name: 'Slate', hint: 'Quiet grey-blue for long days of tables', swatch: ['#26466C', '#F3F4F6'] },
+  { id: 'contrast', name: 'High contrast', hint: 'Easiest to read on bright or older screens', swatch: ['#000000', '#FFFFFF'] },
+];
+function savedPalette(): Palette {
+  try {
+    const v = localStorage.getItem(PKEY) as Palette | null;
+    return v && PALETTES.some((p) => p.id === v) ? v : 'paddy';
+  } catch {
+    return 'paddy';
+  }
+}
+export const currentPalette = (): Palette => (document.documentElement.dataset.palette as Palette | undefined) ?? 'paddy';
+export function applySavedPalette() {
+  const p = savedPalette();
+  if (p !== 'paddy') document.documentElement.dataset.palette = p;
+}
+export function setPalette(p: Palette) {
+  if (p === 'paddy') delete document.documentElement.dataset.palette;
+  else document.documentElement.dataset.palette = p;
+  try { localStorage.setItem(PKEY, p); } catch { /* private window: works for this visit only */ }
+}

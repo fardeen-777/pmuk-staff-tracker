@@ -31,6 +31,56 @@
   color-scheme: dark;
 }
 
+/* Colour palettes (v2.3.1): <html data-palette="…">, picked per person, kept in this browser. Paddy green (above) is the default.
+   Each palette swaps the neutrals and the brand colour, light and dark. PME / PMF / status colours keep their meaning everywhere. */
+:root[data-palette="neel"] {
+  --bg: 244 245 250; --surface: 255 255 255; --sunken: 235 237 246; --line: 216 219 232;
+  --ink: 24 26 46; --muted: 94 98 122; --brand: 55 48 135; --brand-ink: 255 255 255; --brand-soft: 228 226 245;
+}
+:root[data-palette="slate"] {
+  --bg: 243 244 246; --surface: 255 255 255; --sunken: 234 236 239; --line: 214 218 223;
+  --ink: 22 26 32; --muted: 92 99 110; --brand: 38 70 108; --brand-ink: 255 255 255; --brand-soft: 225 233 242;
+}
+:root[data-palette="contrast"] {
+  --bg: 255 255 255; --surface: 255 255 255; --sunken: 240 240 240; --line: 112 112 112;
+  --ink: 0 0 0; --muted: 48 48 48; --brand: 0 84 58; --brand-ink: 255 255 255; --brand-soft: 210 236 224;
+  --pme: 24 44 160; --pmf: 122 60 0; --common: 48 48 48;
+  --danger: 168 0 0; --danger-soft: 255 226 222; --warn: 104 66 0; --warn-soft: 255 238 196; --ok: 0 96 48;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="neel"]:not([data-theme="light"]) {
+    --bg: 17 17 28; --surface: 25 25 40; --sunken: 21 21 34; --line: 46 46 68;
+    --ink: 230 230 242; --muted: 150 150 174; --brand: 164 156 242; --brand-ink: 18 14 48; --brand-soft: 38 34 74;
+  }
+  :root[data-palette="slate"]:not([data-theme="light"]) {
+    --bg: 18 20 24; --surface: 26 29 34; --sunken: 22 24 28; --line: 48 53 61;
+    --ink: 228 231 236; --muted: 150 157 168; --brand: 140 178 222; --brand-ink: 12 22 36; --brand-soft: 32 44 60;
+  }
+  :root[data-palette="contrast"]:not([data-theme="light"]) {
+    --bg: 0 0 0; --surface: 8 8 8; --sunken: 20 20 20; --line: 150 150 150;
+    --ink: 255 255 255; --muted: 220 220 220; --brand: 124 232 184; --brand-ink: 0 0 0; --brand-soft: 18 52 38;
+    --pme: 176 190 255; --pmf: 255 192 112; --common: 220 220 220;
+    --danger: 255 144 134; --danger-soft: 70 14 10; --warn: 255 216 112; --warn-soft: 60 44 0; --ok: 132 236 172;
+  }
+}
+:root[data-palette="neel"][data-theme="dark"] {
+  --bg: 17 17 28; --surface: 25 25 40; --sunken: 21 21 34; --line: 46 46 68;
+  --ink: 230 230 242; --muted: 150 150 174; --brand: 164 156 242; --brand-ink: 18 14 48; --brand-soft: 38 34 74;
+}
+:root[data-palette="slate"][data-theme="dark"] {
+  --bg: 18 20 24; --surface: 26 29 34; --sunken: 22 24 28; --line: 48 53 61;
+  --ink: 228 231 236; --muted: 150 157 168; --brand: 140 178 222; --brand-ink: 12 22 36; --brand-soft: 32 44 60;
+}
+:root[data-palette="contrast"][data-theme="dark"] {
+  --bg: 0 0 0; --surface: 8 8 8; --sunken: 20 20 20; --line: 150 150 150;
+  --ink: 255 255 255; --muted: 220 220 220; --brand: 124 232 184; --brand-ink: 0 0 0; --brand-soft: 18 52 38;
+  --pme: 176 190 255; --pmf: 255 192 112; --common: 220 220 220;
+  --danger: 255 144 134; --danger-soft: 70 14 10; --warn: 255 216 112; --warn-soft: 60 44 0; --ok: 132 236 172;
+}
+/* high contrast: heavier focus ring and table rules */
+:root[data-palette="contrast"] :focus-visible { outline: 3px solid rgb(var(--ink)); outline-offset: 2px; }
+:root[data-palette="contrast"] .tbl td, :root[data-palette="contrast"] .tbl th { border-color: rgb(var(--line)); }
+
 html, body { background: rgb(var(--bg)); color: rgb(var(--ink)); }
 body { font-family: "IBM Plex Sans", system-ui, "Segoe UI", Roboto, sans-serif; font-size: 14px; overflow-x: hidden; }
 h1, h2, h3 { text-wrap: balance; }

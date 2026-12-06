@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Program } from '../data/types';
 import { cls } from '../lib/util';
-import { currentTheme, setTheme, type Theme } from '../lib/theme';
+import { currentPalette, currentTheme, PALETTES, setPalette, setTheme, type Palette, type Theme } from '../lib/theme';
 
 // ---------- icons (inline, stroke uses currentColor) ----------
 const paths: Record<string, ReactNode> = {
@@ -26,6 +26,7 @@ const paths: Record<string, ReactNode> = {
   eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,
   moon: <><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" /></>,
+  palette: <><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3Z" /><circle cx="7.5" cy="11" r="1" /><circle cx="10" cy="7" r="1" /><circle cx="14.5" cy="7" r="1" /></>,
 };
 export function Icon({ name, className = 'h-4 w-4' }: { name: keyof typeof paths | string; className?: string }) {
   return (
@@ -176,5 +177,48 @@ export function ThemeToggle({ className }: { className?: string }) {
     >
       <Icon name={t === 'dark' ? 'sun' : 'moon'} />
     </button>
+  );
+}
+
+/** Colour palette picker (Paddy green, Neel indigo, Slate, High contrast). Works with the light / dark button. */
+export function PalettePicker({ className }: { className?: string }) {
+  const [open, setOpen] = useState(false);
+  const [p, setP] = useState<Palette>(currentPalette);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  return (
+    <div ref={box} className={cls('relative', className)}>
+      <button className="btn btn-ghost btn-sm" onClick={() => setOpen((o) => !o)} title="Colours" aria-label="Colours" aria-expanded={open}>
+        <Icon name="palette" />
+      </button>
+      {open && (
+        <div role="radiogroup" aria-label="Colours" className="absolute right-0 top-full z-50 mt-1 w-[17rem] rounded-lg border border-line bg-surface p-1.5 shadow-xl">
+          {PALETTES.map((x) => (
+            <button
+              key={x.id}
+              role="radio"
+              aria-checked={p === x.id}
+              onClick={() => { setPalette(x.id); setP(x.id); }}
+              className={cls('flex w-full items-center gap-3 rounded-md px-2 py-2 text-left', p === x.id ? 'bg-brand-soft' : 'hover:bg-sunken')}
+            >
+              <span aria-hidden="true" className="h-7 w-7 shrink-0 rounded-full border border-line" style={{ background: `linear-gradient(135deg, ${x.swatch[0]} 0 50%, ${x.swatch[1]} 50% 100%)` }} />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium">{x.name}</span>
+                <span className="block text-xs text-muted">{x.hint}</span>
+              </span>
+              {p === x.id && <Icon name="check" className="h-4 w-4 text-brand" />}
+            </button>
+          ))}
+          <p className="px-2 pb-1 pt-1.5 text-[11px] text-muted">Saved on this device. The sun / moon button switches light and dark.</p>
+        </div>
+      )}
+    </div>
   );
 }

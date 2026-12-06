@@ -2,9 +2,10 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
-import { applySavedTheme } from './lib/theme';
+import { applySavedPalette, applySavedTheme } from './lib/theme';
 
 applySavedTheme();
+applySavedPalette();
 
 // Load the web fonts in the background. The app never waits for them: on a slow or offline connection it shows
 // at once in the system font and switches when (if) the fonts arrive.
