@@ -208,7 +208,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
     return (
       <div className={cls('flex gap-1', compact ? 'flex-wrap' : 'flex-nowrap justify-end')}>
         {editable && <button className="btn btn-sm" onClick={() => setForm({ mode: 'edit', s })} aria-label={`${S.edit} ${s.name}`}><Icon name="edit" className="h-3.5 w-3.5" />{compact && ` ${S.edit}`}</button>}
-        {(leaveStarter || leaveBy.has(s.id)) && <button className="btn btn-sm" onClick={() => setOnLeave(s)} aria-label={`Leave for ${s.name}`}><Icon name="calendar" className="h-3.5 w-3.5" /> Leave</button>}
+        {(leaveStarter || leaveBy.has(s.id)) && <button className="btn btn-sm" onClick={() => setOnLeave(s)} aria-label={`Leave for ${s.name}`}><Icon name="calendar" className="h-3.5 w-3.5" /> {leaveStarter ? 'Leave' : 'View leave'}</button>}
         {!busy && canStartTransfer(me, office, s) && <button className="btn btn-sm" onClick={() => setMoving(s)} aria-label={`Transfer ${s.name}`}><Icon name="move" className="h-3.5 w-3.5" /> Transfer</button>}
         {!busy && canStartResign(me, office, s) && <button className="btn btn-sm" onClick={() => setResigning(s)} aria-label={`Resign ${s.name}`}><Icon name="logout" className="h-3.5 w-3.5" /> Resign</button>}
         {!busy && starter && s.id !== me.staffRef && <button className="btn btn-sm text-danger" onClick={() => setRemoving(s)} aria-label={`${S.remove} ${s.name}`}><Icon name="trash" className="h-3.5 w-3.5" />{compact && ` ${S.remove}`}</button>}

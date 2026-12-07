@@ -119,7 +119,8 @@ export function useAction() {
 }
 
 export function AppProvider({ initial, onLogout, children }: { initial: store.Model; onLogout: (msg?: string) => void; children: ReactNode }) {
-  const [model, setModel] = useState(initial);
+  // the Permissions switches must be known before the first render, or every button shows until the next refresh
+  const [model, setModel] = useState(() => { setPermRows(initial.perms ?? []); return initial; });
   const [route, setRoute] = useState<Route>(() => parseHash(location.hash));
   const [highlight, setHighlight] = useState<string | null>(null);
   const [openBreakdown, setOpenBreakdown] = useState(false);
