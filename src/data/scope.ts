@@ -1,16 +1,17 @@
-import type { Actor, Designation, HoRole, Office, OfficeType, Role, Staff, StepRole, User } from './types';
+import type { Actor, Designation, Feature, HoRole, Office, OfficeType, PermRow, Role, Staff, StepRole, User } from './types';
 import { abbrFor } from './designations';
 
 // Who may see and do what. Used by the store (enforcement, like Phase 2 row-level security) and by the UI.
+// The database (supabase/schema.sql) has the final say; these mirror it so buttons only show when they will work.
 //
-//              view offices            roster (add/edit/remove/leave/resign/reviewed)  transfer     restore  open offices
-//   Admin      all                     all                                       all          yes      yes  (+ validates resignations)
-//   HO         all                     all                                       all          —        yes
-//   RM         own Region              own Region                                —            yes
-//   AM         own Area                Area Office + branches of own Area        —            —
-//   BM         own Branch              own Branch                                —            —
-//   HRA        own Region (or all)     —                                         own Region   —
-//   Staff      cannot sign in (field staff are on the roster but have no login)
+//   Admin (HO HRM)  everything, always (Permissions switches never apply to Admin)
+//   HO User         every office; starts the same requests as HR&Admin (new hires only as Hiring admin)
+//   RM / AM / BM    own Region Office / Area Office / Branch; what they may start depends on Permissions (v2.4)
+//   HRA             own Region (or all); starts everything there, validates the Region's requests
+//   Staff           cannot sign in (field staff are on the roster but have no login)
+//
+// v2.4 switches (Admin → Permissions): LEAVE TRANSFER RESIGN HIRE REMOVE EDIT REMARKS REVIEW FORM per role and Region.
+// Off = the button goes and that person's validation step drops out of the chain.
 
 /** Role a staff login gets from the person's designation and office type. */
 export function roleForStaff(designation: string, officeType: OfficeType): Role {
@@ -65,10 +66,25 @@ export function canViewOffice(a: Actor, o: Office): boolean {
   }
 }
 
-const EDITORS: Role[] = ['Admin', 'HO', 'RM', 'AM', 'BM'];
+// ---------------------------------------------------------------- feature switches (v2.4), same rules as app.role_on
+let PERM_ROWS: PermRow[] = [];
+export function setPermRows(rows: PermRow[]) { PERM_ROWS = rows; }
+/** Is this role switched on for this feature in this Region? Region setting, then the all-Regions one, then on. */
+export function roleOn(role: string, feature: Feature, regionId: string | null | undefined, rows: PermRow[] = PERM_ROWS): boolean {
+  if (role === 'Admin') return true;
+  const reg = regionId ? rows.find((p) => p.feature === feature && p.role === role && p.regionId === regionId) : undefined;
+  if (reg) return reg.enabled;
+  const all = rows.find((p) => p.feature === feature && p.role === role && p.regionId === '');
+  return all ? all.enabled : true;
+}
+export const perm = (a: Actor, feature: Feature, o: Office) => a.role === 'Admin' || roleOn(a.role, feature, o.regionId);
+
+const EDITORS: Role[] = ['Admin', 'HO', 'RM', 'AM', 'BM', 'HRA'];
 const TRANSFERRERS: Role[] = ['Admin', 'HO', 'HRA'];
 
-export const canEditRoster = (a: Actor, o: Office) => o.isActive && EDITORS.includes(a.role) && canViewOffice(a, o);
+export const canEditRoster = (a: Actor, o: Office, f: Feature = 'EDIT') => o.isActive && EDITORS.includes(a.role) && canViewOffice(a, o) && perm(a, f, o);
+export const canEditRemarks = (a: Actor, o: Office) => canEditRoster(a, o, 'REMARKS');
+export const canReview = (a: Actor, o: Office) => canEditRoster(a, o, 'REVIEW');
 
 export const canTransfer = (a: Actor, from: Office, to?: Office) =>
   TRANSFERRERS.includes(a.role) && from.isActive && canViewOffice(a, from) && (!to || (to.isActive && canViewOffice(a, to)));
@@ -146,13 +162,15 @@ export function stepIsMine(a: Actor, st: { role: StepRole; scope: string | null 
 }
 const STARTERS: Role[] = ['Admin', 'HO', 'RM', 'AM', 'BM', 'HRA'];
 /** Removals: anyone who signs in, in offices they can see. Only HO HRM's go straight through. */
-export const canStartRoster = (a: Actor, o: Office) => o.isActive && STARTERS.includes(a.role) && canViewOffice(a, o);
+export const canStartRoster = (a: Actor, o: Office) => o.isActive && STARTERS.includes(a.role) && canViewOffice(a, o) && perm(a, 'REMOVE', o);
 /** Transfers, resignations, new hires and leave: the BM (own branch), AM (own Area Office's staff), RM (own Region Office's
     staff), HR&Admin (own Region) and HO HRM. A BM's, AM's or RM's resignation: HR&Admin, the Resign admin or HO HRM. */
 export function canStart(a: Actor, o: Office, kind: 'TRANSFER' | 'RESIGN' | 'HIRE' | 'LEAVE', target: Role = 'Staff'): boolean {
   if (!o.isActive) return false;
   if (a.role === 'Admin') return true;
-  if (kind === 'RESIGN' && (target === 'BM' || target === 'AM' || target === 'RM')) return (a.role === 'HRA' && canViewOffice(a, o)) || hasHoRole(a, 'RESIGN');
+  if (!perm(a, kind, o)) return false;
+  if (a.role === 'HO') return kind !== 'HIRE' || hasHoRole(a, 'HIRING');
+  if (kind === 'RESIGN' && (target === 'BM' || target === 'AM' || target === 'RM')) return a.role === 'HRA' && canViewOffice(a, o);
   switch (a.role) {
     case 'HRA': return canViewOffice(a, o);
     case 'BM': return o.type === 'Branch' && o.id === a.officeId;
@@ -170,3 +188,11 @@ export const leaveIsDirect = (a: Actor) => a.role === 'Admin' || a.role === 'HRA
 /** The Probations tab: HO HRM, the Hiring admin and the Confirmation admin. */
 export const canSeeProbations = (a: Actor) => a.role === 'Admin' || hasHoRole(a, 'HIRING') || hasHoRole(a, 'CONFIRM');
 export const isConfirmAdmin = (a: Actor) => a.role === 'Admin' || hasHoRole(a, 'CONFIRM');
+/** v2.4: who may write in an office's comment box: HO HRM, the office's head, HR&Admin of the Region. */
+export function canComment(a: Actor, o: Office): boolean {
+  if (a.role === 'Admin') return true;
+  if (a.role === 'HRA') return a.regionId === null || a.regionId === o.regionId;
+  if (o.type === 'Branch') return a.role === 'BM' && a.officeId === o.id;
+  if (o.type === 'Area Office') return a.role === 'AM' && a.areaId === o.areaId;
+  return a.role === 'RM' && a.regionId === o.regionId;
+}

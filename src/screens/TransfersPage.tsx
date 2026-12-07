@@ -3,7 +3,9 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
 import { TransferDialog } from '../components/StaffDialogs';
-import { canTransferAny } from '../data/scope';
+import { canStartTransfer } from '../data/scope';
+import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { PersonTimeline } from '../components/OfficeExtras';
 import { GLOBAL_ORDER } from '../data/designations';
 import { PROGRAMS, type Transfer } from '../data/types';
 import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
@@ -17,6 +19,8 @@ export function TransfersPage() {
   const [f, setF] = useState(blank);
   const [creating, setCreating] = useState(false);
   const [undoing, setUndoing] = useState<string | null>(null);
+  const [status, setStatus] = useState<RecStatus>('Done');
+  const [timeline, setTimeline] = useState<string | null>(null);
   const admin = model.me.role === 'Admin';
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
@@ -29,6 +33,7 @@ export function TransfersPage() {
   const rows = useMemo(() => {
     const q = f.q.trim().toLowerCase();
     return model.transfers.filter((t) => {
+      if (status === 'Done' ? !!t.undoneAt : !t.undoneAt) return false;
       if (f.from && t.effectiveDate < f.from) return false;
       if (f.to && t.effectiveDate > f.to) return false;
       if (f.regionId || f.areaId || f.officeId) {
@@ -42,7 +47,13 @@ export function TransfersPage() {
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model.transfers, f]);
+  }, [model.transfers, f, status]);
+  const counts = { ...countRequests(model.requests, ['TRANSFER']), Done: model.transfers.filter((t) => !t.undoneAt).length, Undone: model.transfers.filter((t) => t.undoneAt).length };
+  const reqRows = status === 'Done' || status === 'Undone' ? [] : requestsWith(model.requests, ['TRANSFER'], status).filter((r) => {
+    const q = f.q.trim().toLowerCase();
+    return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
+  });
+  const done = model.transfers.filter((t) => !t.undoneAt);
 
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
   const offices = [...model.allOfficeById.values()]
@@ -68,18 +79,18 @@ export function TransfersPage() {
     <>
       <PageHead
         title="Transfers"
-        sub={model.me.role === 'Admin' ? 'Every transfer that went through. Yours apply at once; anyone else\'s waits under Requests until validated. Undo puts the person back.'
-          : 'Transfers that went through. Requests still waiting are under Requests.'}
+        sub={model.me.role === 'Admin' ? 'Every transfer: done, waiting, rejected, cancelled and undone. Yours apply at once; anyone else\'s waits until you set the effective date and validate. Undo puts the person back.'
+          : 'Every transfer in the offices you look after, with its status. Requests waiting for you are also under Requests.'}
         actions={<>
-          {(canTransferAny(model.me) || model.me.role === 'BM') && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="move" /> New transfer</button>}
+          {model.offices.some((o) => canStartTransfer(model.me, o)) && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="move" /> New transfer</button>}
           <button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>
         </>}
       />
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Stat label="All transfers" value={model.transfers.length} onClick={() => setF(blank)} />
-        <Stat label="This month" value={model.transfers.filter((t) => t.effectiveDate >= monthStart).length} onClick={() => setF({ ...blank, from: monthStart })} />
-        <Stat label="Between Regions" value={model.transfers.filter((t) => t.fromRegionId !== t.toRegionId).length} onClick={() => setF({ ...blank, crossRegion: true })} />
-        <Stat label="With designation change" value={model.transfers.filter((t) => t.fromDesignation !== t.toDesignation).length} />
+        <Stat label="All transfers" value={done.length} onClick={() => { setF(blank); setStatus('Done'); }} />
+        <Stat label="This month" value={done.filter((t) => t.effectiveDate >= monthStart).length} onClick={() => { setF({ ...blank, from: monthStart }); setStatus('Done'); }} />
+        <Stat label="Between Regions" value={done.filter((t) => t.fromRegionId !== t.toRegionId).length} onClick={() => { setF({ ...blank, crossRegion: true }); setStatus('Done'); }} />
+        <Stat label="Waiting" value={counts.Waiting ?? 0} tone={counts.Waiting ? 'pmf' : undefined} onClick={() => setStatus('Waiting')} />
       </div>
 
       <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 lg:grid-cols-6">
@@ -152,21 +163,35 @@ export function TransfersPage() {
         </div>
       </div>
 
+      <StatusFilter value={status} onChange={setStatus} counts={counts} />
+      {status !== 'Done' && status !== 'Undone' ? (
+        <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} transfers.`} />
+      ) : <>
       <div className="mb-2 text-sm text-muted">{rows.length} transfer{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr><th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th>{admin && <th />}</tr>
+            <tr>{admin && status === 'Done' && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th></tr>
           </thead>
           <tbody>
             {rows.map((t) => (
               <tr key={t.id} className={cls(t.undoneAt && 'opacity-60')}>
+                {admin && status === 'Done' && (
+                  <td className="whitespace-nowrap">
+                    {undoing === t.id
+                      ? <><button className="btn btn-sm btn-danger" onClick={async () => { if (await act(() => store.undoTransfer(t.id), `Undone. ${t.name} is back at ${t.fromOfficeName}.`)) setUndoing(null); }}>Put back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
+                      : <button className="btn btn-sm" onClick={() => setUndoing(t.id)} aria-label={`Undo transfer of ${t.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+                  </td>
+                )}
                 <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}{t.undoneAt && <div><span className="chip bg-sunken text-muted">Undone</span></div>}</td>
                 <td className="whitespace-nowrap font-mono text-[13px]">{t.staffId}</td>
                 <td className="min-w-[9rem]">
-                  {model.officeById.has(t.toOfficeId) && model.staff.some((s) => s.id === t.staffRef && s.officeId === t.toOfficeId)
-                    ? <button className="link text-left font-medium" onClick={() => nav({ page: 'office', id: t.toOfficeId }, { highlight: t.staffRef })}>{t.name}</button>
+                  {model.staff.some((s) => s.id === t.staffRef)
+                    ? <button className="link text-left font-medium" onClick={() => setTimeline(t.staffRef)} title="Work history">{t.name}</button>
                     : <span className="font-medium">{t.name}</span>}
+                  {model.officeById.has(t.toOfficeId) && model.staff.some((s) => s.id === t.staffRef && s.officeId === t.toOfficeId) && (
+                    <button className="ml-1 text-xs text-muted hover:underline" onClick={() => nav({ page: 'office', id: t.toOfficeId }, { highlight: t.staffRef })}>roster</button>
+                  )}
                   <div><ProgramChip p={t.program} /></div>
                 </td>
                 <td className="min-w-[10rem]">{t.fromOfficeName}<div className="text-xs text-muted">{[areaName(t.fromAreaId), regionName(t.fromRegionId)].filter(Boolean).join(' · ')}</div></td>
@@ -174,20 +199,15 @@ export function TransfersPage() {
                 <td className="min-w-[11rem]">{t.fromDesignation}{t.toDesignation !== t.fromDesignation && <div className="text-xs">→ <span className="font-medium">{t.toDesignation}</span></div>}</td>
                 <td className="whitespace-nowrap text-muted">{t.orderRef}{t.note && <div className="max-w-[12rem] whitespace-normal text-xs">{t.note}</div>}</td>
                 <td className="whitespace-nowrap text-muted">{t.createdBy}<div className="text-xs">{fmtDateTime(t.createdAt)}</div>{t.undoneBy && <div className="text-xs">Undone by {t.undoneBy}</div>}</td>
-                {admin && (
-                  <td className="whitespace-nowrap text-right">
-                    {!t.undoneAt && (undoing === t.id
-                      ? <><button className="btn btn-sm btn-danger" onClick={async () => { if (await act(() => store.undoTransfer(t.id), `Undone. ${t.name} is back at ${t.fromOfficeName}.`)) setUndoing(null); }}>Put back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
-                      : <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(t.id)}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>)}
-                  </td>
-                )}
               </tr>
             ))}
             {!rows.length && <tr><td colSpan={9} className="py-8 text-center text-muted">No transfers match these filters.</td></tr>}
           </tbody>
         </table>
       </div>
+      </>}
       {creating && <TransferDialog onClose={() => setCreating(false)} />}
+      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
     </>
   );
 }

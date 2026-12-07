@@ -1,3 +1,4 @@
+import { CommentDot } from '../components/OfficeExtras';
 import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
@@ -65,7 +66,7 @@ function ManagerHome() {
         <Stat label="Staff" value={total.total.toLocaleString('en-US')} />
         <Stat label="PME" value={total.pme} tone="pme" />
         <Stat label="PMF" value={total.pmf} tone="pmf" />
-        <Stat label="Common" value={total.common} tone="common" />
+        <Stat label="Trainees" value={total.trainee} sub="Not in staff count" onClick={() => nav({ page: 'trainees' })} />
         <Stat label="Offices" value={offices.length} />
         <Stat label={`Not updated in ${stale} days`} value={staleCount} tone={staleCount ? 'danger' : 'ok'} onClick={() => setStale((s) => !s)} sub={staleOnly ? 'Showing these only' : 'Tap to filter'} />
       </div>
@@ -87,7 +88,7 @@ function ManagerHome() {
                 <th className="text-right">Staff</th>
                 <th className="text-right">PME</th>
                 <th className="text-right">PMF</th>
-                <th className="text-right">Common</th>
+                <th className="text-right">Trainees</th>
                 <th>Last updated</th>
                 <th>Status</th>
               </tr>
@@ -99,14 +100,14 @@ function ManagerHome() {
                 return (
                   <tr key={o.id}>
                     <td className="min-w-[12rem]">
-                      <button className="link text-left font-medium" onClick={() => nav({ page: 'office', id: o.id })}>{model.label(o)}</button>
+                      <button className="link text-left font-medium" onClick={() => nav({ page: 'office', id: o.id })}>{model.label(o)}</button><CommentDot officeId={o.id} />
                       {o.type !== 'Branch' && <div className="text-xs text-muted">{o.type}</div>}
                     </td>
                     {showArea && <td className="whitespace-nowrap text-muted">{o.type === 'Region Office' ? '—' : model.areaById.get(o.areaId!)?.name}</td>}
                     <td className="num text-right font-medium">{c.total}</td>
                     <td className="num text-right">{c.pme}</td>
                     <td className="num text-right">{c.pmf}</td>
-                    <td className="num text-right">{c.common}</td>
+                    <td className="num text-right text-muted">{c.trainee || ''}</td>
                     <td className="whitespace-nowrap">{o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : <span className="text-muted">{S.never}</span>}</td>
                     <td className="whitespace-nowrap">
                       {d === null ? (
@@ -167,7 +168,7 @@ function AdminHome() {
         <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
         <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
         <Stat label="PMF" value={t.pmf.toLocaleString('en-US')} tone="pmf" />
-        <Stat label="Common" value={t.common.toLocaleString('en-US')} tone="common" />
+        <Stat label="Trainees" value={t.trainee.toLocaleString('en-US')} sub="Not in total staff" onClick={() => nav({ page: 'trainees' })} />
         <Stat label="Updated this month" value={`${updated} / ${offices.length}`} tone={updated === offices.length ? 'ok' : undefined} onClick={() => openOfficeSummary(false)} sub="Changed or reviewed" />
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>

@@ -1,4 +1,4 @@
-# PMUK Staff Tracker (v2.3.2)
+# PMUK Staff Tracker (v2.4.0)
 
 Web-based, login-driven roster system for PMUK MF field offices (Region → Area → Branch, plus Region Offices and Area Offices). Built from `PMUK_Staff_Tracker_Web_Spec_v1.0.md`. Replaces the 19 SharePoint region trackers and the Excel master tracker.
 
@@ -13,7 +13,7 @@ Two modes, same app:
 
 1. **Database.** supabase.com → New project (Region: South Asia (Mumbai)). SQL Editor → New query → paste all of `supabase/setup.sql` → Run. It ends with “PMUK Staff Tracker database is ready”.
    Running it again **wipes all tracker data** (it recreates everything) — only do that to start over.
-   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.3 works on v2.0 – v2.2). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
+   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.4 works on v2.0 – v2.3). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
 2. **Connect the app.** Supabase → Project Settings → API (or *Connect*): copy the Project URL and the anon / publishable key into `.env.production`.
 3. **Host.** Push this folder to a public GitHub repo. Settings → Pages → Source: **GitHub Actions**. The `Deploy to GitHub Pages` workflow builds and publishes on every push to `main`: `https://<user>.github.io/<repo>/`.
 4. **First sign-in.** `admin` / `Admin@2026`. The app asks for a new password straight away. Then Admin → Import → upload `MF_Field_Staff_Status_*.xlsx` → Replace everything. That creates the 605 manager logins (Admin → Users → Login list exports them).
@@ -63,6 +63,19 @@ npm run test:import -- path/to/MF_Field_Staff_Status_Oct_26.xlsx
 | `src/lib/excel.ts` | SheetJS export; Staff IDs written as text cells. |
 
 No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
+
+## What changed in v2.4.0
+
+- **Permissions** tab (HO HRM only): switch Leave, Transfer, Resign, New hire, Delete, Edit details, Edit remarks, Mark as reviewed and Upload filled form on or off for BM, AM, RM, HR&Admin and HO Users — for all Regions, or one Region. Starts with BM / AM / RM off for the first five. Off = the button goes and that person's validation step drops out; the work falls to HR&Admin.
+- **Dates**: transfers and resignations take the application date (today or earlier) and an optional suggested date; HO HRM sets the effective date when validating. HO HRM's own: application date optional, effective date required.
+- **Edits** go straight through; HO HRM gets a notification when a name, Staff ID, date of birth, joining date or designation changes. Pencil on the Remarks cell for quick remarks.
+- **Records with status** on Transfers, Resignations (+ Removed tab), Leave and Probations (Confirmation records): Done, Waiting, Rejected, Cancelled (HO only), Undone.
+- **Undo in the first column** everywhere HO HRM acts, including the office's Transferred out and Removed tabs. Undoing a leave deletes it, or puts back the old dates.
+- **Work history**: click a name for offices, designations, leave, probation, confirmation and resignation (from the 4 Dec 2026 import).
+- **Office comments** on every office: running log with name, role and time; a dot marks new ones.
+- **Trainee** designation: no PME / PMF, always on probation, never in total staff (own count, own section, own Excel sheet, **Trainees** tab). HO HRM picks the designation at confirmation.
+- **Probation** months 1–24 (default 6). **"Common" is gone**: only designations ticked "PME/PMF" in Admin → Designations carry a tag.
+- Database: run `supabase/update-2.4.sql` (safe to re-run).
 
 ## What changed in v2.3.2
 

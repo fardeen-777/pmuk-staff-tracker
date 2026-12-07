@@ -6,13 +6,13 @@
 // ============================================================================
 
 import type {
-  Activity, ActionType, Actor, Area, Change, Designation, Employment, FileRec, HoRole, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region,
+  Activity, ActionType, Actor, Area, Change, Designation, Employment, FileRec, HoRole, OfficeComment, PermRow, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region,
   Resignation, Role, Settings, Staff, StaffRequest, Transfer, User,
 } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
 import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } from './backend';
 import { buildDemoSeed } from './seed';
-import { defaultDesignations, guessAbbr } from './designations';
+import { defaultDesignations, guessAbbr, isTrainee, needsProgram } from './designations';
 import {
   actorFor, buildStaffUsers, canEditRoster, canOpenOffices, canRestore, canTransfer, canViewOffice, defaultPassword, isAdmin, isHeadOffice,
   roleForStaff, signsIn, type PasswordSource,
@@ -314,6 +314,10 @@ export interface Model {
   requests: StaffRequest[]; // requests about people / offices in scope, or that wait for this person
   notices: Notice[]; // this person's notifications (database mode)
   files: FileRec[]; // confirmation forms (database mode)
+  perms: PermRow[]; // v2.4 feature switches (database mode)
+  comments: OfficeComment[]; // v2.4 office comment box (database mode)
+  commentSeen: Record<string, string>; // office id → when I last looked
+  traineeTotals: Record<string, number>; // Region name → trainees (country-wide, no names)
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -358,6 +362,10 @@ export async function loadModel(): Promise<Model> {
     requests: s.resignations.filter((r) => staffIds.has(r.staffRef) || inScope(r.officeId)).map(resignAsRequest),
     notices: [],
     files: [],
+    perms: [],
+    comments: [],
+    commentSeen: {},
+    traineeTotals: {},
     designations: s.designations,
     settings: s.settings,
     unread: admin ? s.activity.filter((x) => !x.readByAdmin).length : 0,
@@ -536,7 +544,9 @@ function validate(s: Snapshot, o: Office, i: StaffInput, existing?: Staff): Staf
   if (!v.staffId) fail('Staff ID is required.');
   if (!v.name) fail('Name is required.');
   if (!v.designation) fail('Designation is required.');
-  if (!v.program) fail('PME / PMF is required.');
+  if (isTrainee(v.designation)) v.program = '';
+  else if (!v.program && needsProgram(v.designation, s.designations)) fail(`Choose PME or PMF for a ${v.designation}.`);
+  else if (!needsProgram(v.designation, s.designations)) v.program = '';
   // only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
   if (!v.dob && signsIn(v.designation, o.type) && (!existing || existing.designation !== v.designation))
     fail('Date of birth is required for a Branch Manager, Area Manager, Regional Manager or HR&Admin.');
@@ -684,7 +694,8 @@ export interface TransferInput {
   staffRef: string;
   toOfficeId: string;
   toDesignation: string;
-  effectiveDate: string;
+  effectiveDate: string; // HO HRM: required; others: an optional suggestion
+  appliedOn?: string; // v2.4: application date (required for everyone but HO HRM)
   orderRef: string;
   note: string;
 }
@@ -819,11 +830,12 @@ export async function closeLeave(id: string, how: { endOn: string } | 'cancel'):
 export interface ResignInput {
   staffRef: string;
   reason: string;
-  appliedOn: string; // yyyy-mm-dd
+  appliedOn: string; // yyyy-mm-dd ('' allowed for HO HRM)
   effectiveOn?: string; // HO HRM's own resignations apply at once from this date
+  suggestedOn?: string; // v2.4: others may suggest a leaving date
 }
 
-export const resignText = (r: Pick<Resignation, 'appliedOn'>) => `Resignation applied on ${fmtDate(r.appliedOn)}`;
+export const resignText = (r: Pick<Resignation, 'appliedOn'>) => r.appliedOn ? `Resignation applied on ${fmtDate(r.appliedOn)}` : 'Resignation recorded';
 
 /** BM, AM, RM, HO User or Admin records a resignation application. The person stays on the roster until validated. */
 export async function applyResignation(i: ResignInput): Promise<ActResult> {
@@ -911,7 +923,7 @@ function resignAsRequest(r: Resignation): StaffRequest {
 }
 
 /** Approve / reject. Browser mode: resignations only (HO HRM validates; a rejection withdraws it). */
-export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, _force?: boolean): Promise<void> {
+export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, _force?: boolean, _next?: { designation: string; program: string }): Promise<void> {
   if (approve) return validateResignation(id, effectiveOn ?? '');
   if (!note.trim()) fail('Write why you reject it.');
   return withdrawResignation(id, note);
@@ -923,6 +935,16 @@ export async function undoRequest(_id: string): Promise<void> {
 export async function undoTransfer(_id: string): Promise<void> {
   fail('Undo works in the database version.');
 }
+export async function updateRemarks(ref: string, remarks: string): Promise<void> {
+  const cur = (await loadModel()).staff.find((x) => x.id === ref);
+  if (!cur) return fail('Staff record not found.');
+  await updateStaff(ref, { staffId: cur.staffId, name: cur.name, designation: cur.designation, program: cur.program, remarks, dob: cur.dob ?? '' });
+}
+export async function setPerm(_f: string, _r: string, _reg: string, _on: boolean | null): Promise<void> { void _f; void _r; void _reg; void _on; return fail(DB_ONLY_MSG); }
+export async function saveComment(_o: string, _b: string, _id?: string): Promise<void> { void _o; void _b; void _id; return fail(DB_ONLY_MSG); }
+export async function deleteComment(_id: string): Promise<void> { void _id; return fail(DB_ONLY_MSG); }
+export async function markCommentSeen(_o: string): Promise<void> { void _o; }
+const DB_ONLY_MSG = 'This works only with the shared database.';
 export async function markNoticesRead(_ids?: number[]): Promise<void> { void _ids; /* browser mode has no notifications */ }
 
 // ---------------------------------------------------------------- confirmations & files (shared database only)

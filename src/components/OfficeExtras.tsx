@@ -1,0 +1,204 @@
+// v2.4 office-page extras: the office comment box, the quick remarks pencil and a person's work history.
+import { useEffect, useState } from 'react';
+import * as store from '../data/store';
+import { useAction, useApp } from '../state';
+import { Field, Icon, Modal, ProgramChip } from './ui';
+import { canComment } from '../data/scope';
+import type { Model } from '../data/store';
+import type { Office, OfficeComment, Staff } from '../data/types';
+import { cls, fmtDate, fmtDateTime, todayYmd } from '../lib/util';
+import { leaveDays, leaveStatus } from '../lib/leave';
+import { STATUS_LABEL } from '../lib/requests';
+
+// ------------------------------------------------------------------ comments
+/** Comments on this office I have not seen yet (other people's, newer than my last look). */
+export function unseenComments(model: Pick<Model, 'comments' | 'commentSeen' | 'me'>, officeId: string): number {
+  const seen = model.commentSeen[officeId] ?? '';
+  return model.comments.filter((c) => c.officeId === officeId && c.authorUser !== model.me.userId && c.createdAt > seen).length;
+}
+/** The small "new comment" dot used in office lists. */
+export function CommentDot({ officeId }: { officeId: string }) {
+  const { model } = useApp();
+  const n = unseenComments(model, officeId);
+  if (!n) return null;
+  return <span className="ml-1.5 inline-block h-2 w-2 rounded-full bg-brand align-middle" title={`${n} new comment${n === 1 ? '' : 's'}`} aria-label={`${n} new comment${n === 1 ? '' : 's'}`} />;
+}
+
+export function OfficeComments({ office }: { office: Office }) {
+  const { model } = useApp();
+  const act = useAction();
+  const me = model.me;
+  const list = model.comments.filter((c) => c.officeId === office.id).sort((a, z) => z.createdAt.localeCompare(a.createdAt));
+  const writer = canComment(me, office) && model.storage === 'database';
+  const unseen = unseenComments(model, office.id);
+  const [open, setOpen] = useState(list.length > 0 && list.length <= 3);
+  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState<OfficeComment | null>(null);
+  const [editText, setEditText] = useState('');
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  useEffect(() => {
+    if (unseen > 0 && open) store.markCommentSeen(office.id).catch(() => undefined);
+  }, [unseen, open, office.id]);
+
+  if (!writer && list.length === 0) return null;
+  const shown = showAll ? list : list.slice(0, 5);
+  const post = async () => { if (await act(() => store.saveComment(office.id, draft), 'Comment added.')) setDraft(''); };
+  const saveEdit = async () => { if (editing && (await act(() => store.saveComment(office.id, editText, editing.id), 'Comment updated.'))) setEditing(null); };
+
+  return (
+    <section className="panel mb-4 p-3" aria-labelledby="oc-h">
+      <button className="flex w-full items-center justify-between gap-2 text-left" onClick={() => setOpen((x) => !x)} aria-expanded={open}>
+        <h2 id="oc-h" className="text-sm font-semibold">
+          Office comments <span className="num font-normal text-muted">({list.length})</span>
+          {unseen > 0 && <span className="chip ml-2 bg-brand-soft text-brand">{unseen} new</span>}
+        </h2>
+        <Icon name="chevron" className={cls('h-4 w-4 text-muted transition-transform', open ? '-rotate-90' : 'rotate-90')} />
+      </button>
+      {open && (
+        <div className="mt-2 space-y-3">
+          {writer && (
+            <div className="space-y-1.5">
+              <label className="sr-only" htmlFor="oc-new">New comment</label>
+              <textarea id="oc-new" className="input min-h-[60px]" maxLength={2000} placeholder="A note about this office for HO HRM, HR&Admin and the office manager…" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-muted">Everyone who can see this office can read it. You can change or delete your own.</span>
+                <button className="btn btn-sm btn-primary" disabled={!draft.trim()} onClick={post}>Post</button>
+              </div>
+            </div>
+          )}
+          {list.length === 0 ? <p className="text-sm text-muted">No comments yet.</p> : (
+            <ul className="divide-y divide-line">
+              {shown.map((c) => {
+                const mine = c.authorUser === me.userId;
+                const fresh = !mine && c.createdAt > (model.commentSeen[office.id] ?? '');
+                return (
+                  <li key={c.id} className={cls('py-2 text-sm', fresh && 'bg-brand-soft/40 -mx-3 px-3')}>
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                      <span><strong>{c.author}</strong> <span className="text-xs text-muted">· {c.authorRole}</span></span>
+                      <span className="text-xs text-muted">{fmtDateTime(c.createdAt)}{c.editedAt && ' · edited'}</span>
+                    </div>
+                    {editing?.id === c.id ? (
+                      <div className="mt-1 space-y-1.5">
+                        <textarea className="input min-h-[60px]" maxLength={2000} value={editText} onChange={(e) => setEditText(e.target.value)} aria-label="Edit comment" />
+                        <div className="flex gap-1"><button className="btn btn-sm btn-primary" disabled={!editText.trim()} onClick={saveEdit}>Save</button><button className="btn btn-ghost btn-sm" onClick={() => setEditing(null)}>Back</button></div>
+                      </div>
+                    ) : <p className="mt-0.5 whitespace-pre-wrap break-words">{c.body}</p>}
+                    {mine && editing?.id !== c.id && (
+                      <div className="mt-1 flex gap-2 text-xs">
+                        <button className="link" onClick={() => { setEditing(c); setEditText(c.body); }}>Edit</button>
+                        {deleting === c.id
+                          ? <><button className="text-danger hover:underline" onClick={async () => (await act(() => store.deleteComment(c.id), 'Comment deleted.')) && setDeleting(null)}>Yes, delete</button><button className="link" onClick={() => setDeleting(null)}>No</button></>
+                          : <button className="text-danger hover:underline" onClick={() => setDeleting(c.id)}>Delete</button>}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {list.length > 5 && <button className="link text-sm" onClick={() => setShowAll((x) => !x)}>{showAll ? 'Show the latest 5' : `Show all ${list.length}`}</button>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ remarks pencil
+export function RemarksDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
+  const act = useAction();
+  const [v, setV] = useState(s.remarks);
+  const save = async () => { if (await act(() => store.updateRemarks(s.id, v), 'Remark saved.')) onClose(); };
+  return (
+    <Modal title={`Remark — ${s.name}`} onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={v === s.remarks} onClick={save}>Save</button></>}>
+      <Field label="Remark" htmlFor="rm-text" hint="Leave, probation and pending requests show by themselves; write anything else here. Up to 500 characters.">
+        <textarea id="rm-text" className="input min-h-[80px]" maxLength={500} value={v} onChange={(e) => setV(e.target.value)} autoFocus />
+      </Field>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ person timeline
+interface Ev { date: string; title: string; detail?: string; tone: string; status?: string }
+
+/** Work history: offices and designations, leave, probation, confirmation, resignation. Starts at the 4 Dec 2026 import. */
+export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClose: () => void }) {
+  const { model } = useApp();
+  const s = model.staff.find((x) => x.id === staffRef);
+  if (!s) return null;
+  const ev: Ev[] = [];
+  const name = (id: string) => model.label(model.allOfficeById.get(id) ?? id);
+  const transfers = model.transfers.filter((t) => t.staffRef === s.id).sort((a, z) => a.effectiveDate.localeCompare(z.effectiveDate) || a.createdAt.localeCompare(z.createdAt));
+  const live = transfers.filter((t) => !t.undoneAt);
+
+  // offices served, oldest first
+  const posts: { office: string; designation: string; from: string | null; to: string | null }[] = [];
+  let cur = { office: live[0]?.fromOfficeName ?? name(s.officeId), designation: live[0]?.fromDesignation ?? s.designation, from: s.joinedOn };
+  for (const t of live) {
+    posts.push({ ...cur, to: t.effectiveDate });
+    cur = { office: t.toOfficeName, designation: t.toDesignation, from: t.effectiveDate };
+  }
+  posts.push({ office: name(s.officeId), designation: s.designation, from: cur.from, to: s.status === 'Removed' ? s.removedOn : null });
+
+  if (s.joinedOn) ev.push({ date: s.joinedOn, title: 'Joined PMUK', detail: posts[0].designation + ' · ' + posts[0].office, tone: 'bg-ok' });
+  for (const t of transfers)
+    ev.push({ date: t.effectiveDate, title: `Transferred to ${t.toOfficeName}`, detail: `from ${t.fromOfficeName}${t.toDesignation !== t.fromDesignation ? ` · ${t.fromDesignation} → ${t.toDesignation}` : ` · ${t.toDesignation}`}${t.orderRef ? ` · order ${t.orderRef}` : ''}`, tone: 'bg-pme', status: t.undoneAt ? 'Undone' : undefined });
+  for (const l of model.leaves.filter((x) => x.staffRef === s.id))
+    ev.push({ date: l.from, title: `${l.category} (${l.type})`, detail: `${fmtDate(l.from)} – ${fmtDate(l.to)} · ${leaveDays(l)} days${l.note ? ` · ${l.note}` : ''}`, tone: 'bg-warn', status: l.cancelled ? 'Cancelled' : leaveStatus(l) === 'On leave now' ? 'Now' : undefined });
+  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind !== 'LEAVE' && x.kind !== 'TRANSFER')) {
+    const when = (r.kind === 'RESIGN' ? r.payload.effectiveOn || r.payload.appliedOn : r.kind === 'REMOVE' ? r.payload.date : null) || (r.decidedAt ?? r.createdAt).slice(0, 10);
+    const title = r.kind === 'CONFIRM' ? (r.status === 'Approved' ? `Confirmed${r.payload.newDesignation ? ` as ${r.payload.newDesignation}` : ''}` : 'Confirmation') : r.kind === 'RESIGN' ? 'Resignation' : r.kind === 'REMOVE' ? `Removed (${r.payload.reason})` : 'Hired';
+    const detail = r.kind === 'RESIGN' ? [r.payload.appliedOn && `applied ${fmtDate(r.payload.appliedOn)}`, r.payload.effectiveOn && `last day ${fmtDate(r.payload.effectiveOn)}`, r.payload.reason].filter(Boolean).join(' · ')
+      : r.kind === 'CONFIRM' ? `probation ended ${fmtDate(r.payload.probationEnd)}` : r.officeName;
+    ev.push({ date: when, title, detail, tone: r.kind === 'RESIGN' || r.kind === 'REMOVE' ? 'bg-danger' : 'bg-brand', status: r.status === 'Approved' ? undefined : STATUS_LABEL[r.status] });
+  }
+  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'TRANSFER' && x.status === 'Pending'))
+    ev.push({ date: (r.payload.appliedOn || r.createdAt).slice(0, 10), title: `Transfer to ${r.toOfficeName} requested`, detail: r.payload.effectiveDate ? `suggested ${fmtDate(r.payload.effectiveDate)}` : undefined, tone: 'bg-pme', status: 'Waiting' });
+  if (s.employment === 'Probation' && s.probationEnd)
+    ev.push({ date: s.probationEnd, title: s.probationEnd < todayYmd() ? 'Probation ended — not confirmed yet' : 'Probation ends', detail: `${s.probationMonths ?? '?'} months`, tone: 'bg-brand' });
+  if (s.confirmedOn && !model.requests.some((r) => r.staffRef === s.id && r.kind === 'CONFIRM' && r.status === 'Approved'))
+    ev.push({ date: s.confirmedOn, title: 'Confirmed', tone: 'bg-brand' });
+  if (s.status === 'Removed' && !model.requests.some((r) => r.staffRef === s.id && (r.kind === 'RESIGN' || r.kind === 'REMOVE') && r.status === 'Approved'))
+    ev.push({ date: s.removedOn ?? '', title: `Left: ${s.removedReason}`, detail: s.removedNote ?? undefined, tone: 'bg-danger' });
+  ev.push({ date: s.createdAt.slice(0, 10), title: 'In the tracker from here', detail: 'Records before the 4 Dec 2026 import come later.', tone: 'bg-line' });
+  ev.sort((a, z) => z.date.localeCompare(a.date));
+
+  return (
+    <Modal title={`${s.name} — work history`} onClose={onClose} wide footer={<button className="btn" onClick={onClose}>Close</button>}>
+      <div className="space-y-4 text-sm">
+        <p className="text-muted"><span className="font-mono">{s.staffId}</span> · {s.designation} <ProgramChip p={s.program} /> · {name(s.officeId)}{s.status === 'Removed' && <span className="chip ml-1 bg-danger-soft text-danger">Left</span>}</p>
+        <section>
+          <h3 className="mb-1.5 font-semibold">Offices and designations</h3>
+          <div className="tbl-wrap rounded-md border border-line">
+            <table className="tbl">
+              <thead><tr><th>From</th><th>To</th><th>Office</th><th>Designation</th></tr></thead>
+              <tbody>
+                {[...posts].reverse().map((p, i) => (
+                  <tr key={i}><td className="whitespace-nowrap">{p.from ? fmtDate(p.from) : '—'}</td><td className="whitespace-nowrap">{p.to ? fmtDate(p.to) : <span className="text-ok">now</span>}</td><td>{p.office}</td><td>{p.designation}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section>
+          <h3 className="mb-1.5 font-semibold">Timeline</h3>
+          <ol className="relative ml-1.5 border-l border-line">
+            {ev.map((e, i) => (
+              <li key={i} className="mb-3 ml-4">
+                <span className={cls('absolute -left-[5px] mt-1.5 h-2.5 w-2.5 rounded-full', e.tone)} aria-hidden="true" />
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="num text-xs text-muted">{e.date ? fmtDate(e.date) : '—'}</span>
+                  <span className={cls('font-medium', (e.status === 'Undone' || e.status === 'Cancelled') && 'line-through text-muted')}>{e.title}</span>
+                  {e.status && <span className="chip bg-sunken text-muted">{e.status}</span>}
+                </div>
+                {e.detail && <div className="text-xs text-muted">{e.detail}</div>}
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
+    </Modal>
+  );
+}

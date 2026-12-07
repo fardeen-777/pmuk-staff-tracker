@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.3.sql  existing database (v2.0 – v2.2): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.sql  existing database (v2.0 – v2.3): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -18,12 +18,18 @@ const reload = `-- make the Supabase API see the new functions and settings stra
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';`;
 
+// v2.4: field managers start with Leave, Transfer, Resign, New hire and Delete switched off (HO HRM turns them on in Permissions)
+const permSeed = `insert into app.perms (feature, role, region_id, enabled, updated_by)
+select f, r, '', false, 'Setup' from unnest(array['LEAVE', 'TRANSFER', 'RESIGN', 'HIRE', 'REMOVE']) f, unnest(array['BM', 'AM', 'RM']) r
+where not exists (select 1 from app.perms);`;
+const trainee = (lv: string, n: number) => ({ name: 'Trainee', level: lv, order: n, retired: false, abbr: 'trainee', needsProgram: false });
 const seed = `
 -- ---------------------------------------------------------------------------------------- starting data
 insert into app.meta values ('version', '0');
 insert into app.meta values ('designations', ${q(JSON.stringify(defaultDesignations()))}::jsonb);
 insert into app.meta values ('settings', '{"staleDays":30,"forcePasswordChange":false}'::jsonb);
 ${pwkey}
+${permSeed}
 -- HO Admin login. The app makes you choose a new password at the first sign-in.
 insert into app.users (id, username, password_hash, full_name, role, must_change, pw_copy)
 values ('u-admin', 'admin', app.hash('Admin@2026'), 'Fardeen Ahmed', 'Admin', true, app.pw_seal('Admin@2026'));
@@ -35,13 +41,15 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.3 (keeps all data). Works on a v2.0, v2.1 or v2.2 database.
+-- PMUK Staff Tracker — database update to v2.4 (keeps all data). Works on a v2.0 – v2.3 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
 -- v2.2.1: restoring someone whose resignation/removal went through a request marks that request Undone.
 -- v2.3: HO admin roles (hiring / transfer / resign / confirmation), new validation chains, probation and confirmations,
 --       confirmation forms (Excel upload), leave validation, read/unread notifications.
+-- v2.4: Permissions switches, Trainee, no more "Common" tag, PME/PMF per designation, office comment box,
+--       application date / effective date on transfers and resignations, undo for leave, records with status.
 -- =====================================================================================================
 
 -- ---------------------------------------------------------------------------------------- new columns & tables
@@ -82,6 +90,33 @@ create table if not exists app.files (
   uploaded_by text not null, uploaded_by_user text, uploaded_at timestamptz not null default now()
 );
 create index if not exists files_request_idx on app.files (request_id);
+-- v2.4
+alter table app.staff drop constraint if exists staff_program_check;
+update app.staff set program = '' where program not in ('', 'PME', 'PMF');
+alter table app.staff add constraint staff_program_check check (program in ('', 'PME', 'PMF'));
+create table if not exists app.perms (
+  feature text not null, role text not null, region_id text not null default '', enabled boolean not null,
+  updated_by text, updated_at timestamptz not null default now(),
+  primary key (feature, role, region_id)
+);
+${permSeed}
+create table if not exists app.office_comments (
+  id uuid primary key default gen_random_uuid(),
+  office_id text not null, body text not null,
+  author_user text not null, author_label text not null, author_role text not null,
+  created_at timestamptz not null default now(), edited_at timestamptz, deleted boolean not null default false
+);
+create index if not exists office_comments_office_idx on app.office_comments (office_id);
+create table if not exists app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+-- Trainee on every designation list, and the PME / PMF tick per designation
+update app.meta set value = value || coalesce((select jsonb_agg(t) from jsonb_array_elements(${q(JSON.stringify(['Region', 'Area', 'Branch'].map((l) => trainee(l, 99))))}::jsonb) t
+    where not exists (select 1 from jsonb_array_elements(app.meta.value) x where x->>'name' = 'Trainee' and x->>'level' = t->>'level')), '[]'::jsonb)
+  where key = 'designations';
+update app.meta set value = (select jsonb_agg(case when x ? 'needsProgram' then x else x || jsonb_build_object('needsProgram',
+    x->>'name' in ('Branch Manager', 'Senior Manager & Area Manager', 'Assistant Director & Regional Manager', 'Assistant Director (Recovery)',
+      'Assistant Branch Manager (Loan)', 'Assistant Branch Manager (Loan) (Recovery)', 'Community Manager-1', 'Community Manager-1 (Recovery)',
+      'Community Manager-2', 'Community Manager-2 (Recovery)', 'Recovery Officer (BM)')) end) from jsonb_array_elements(value) x)
+  where key = 'designations';
 create table if not exists app.notices (
   id bigserial primary key, created_at timestamptz not null default now(),
   request_id uuid, text text not null,
@@ -92,7 +127,7 @@ create table if not exists app.notice_reads (user_id text not null, notice_id bi
 do $$
 declare t text;
 begin
-  foreach t in array array['requests', 'notices', 'files'] loop
+  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments'] loop
     if not exists (select 1 from pg_trigger where tgname = 'bump' and tgrelid = ('app.' || t)::regclass) then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -122,7 +157,7 @@ ${code}
 
 ${reload}
 
-select 'Update to v2.3 done' as result;
+select 'Update to v2.4 done' as result;
 `;
-writeFileSync('supabase/update-2.3.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.3.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.sql', update.length / 1024 | 0, 'KB');

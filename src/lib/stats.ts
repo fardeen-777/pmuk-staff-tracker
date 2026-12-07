@@ -2,15 +2,17 @@ import type { Model } from '../data/store';
 import type { Office, Staff } from '../data/types';
 import { lastTouch, ymdOf } from './util';
 
-export interface Counts { total: number; pme: number; pmf: number; common: number; missing: number }
-export const zero = (): Counts => ({ total: 0, pme: 0, pmf: 0, common: 0, missing: 0 });
+/** v2.4: total = staff without trainees (trainees never count as staff); common = staff with no PME / PMF tag (not shown). */
+export interface Counts { total: number; pme: number; pmf: number; common: number; missing: number; trainee: number }
+export const zero = (): Counts => ({ total: 0, pme: 0, pmf: 0, common: 0, missing: 0, trainee: 0 });
 
 export function addTo(c: Counts, s: Staff) {
+  if (s.designation === 'Trainee') { c.trainee++; return; }
   c.total++;
   if (s.program === 'PME') c.pme++;
   else if (s.program === 'PMF') c.pmf++;
-  else if (s.program === 'Common') c.common++;
-  if (!s.program || !s.designation) c.missing++;
+  else c.common++;
+  if (!s.designation) c.missing++;
 }
 
 export function countsByOffice(m: Model): Map<string, Counts> {
@@ -27,7 +29,7 @@ export function countsByOffice(m: Model): Map<string, Counts> {
 export function sum(list: Counts[]): Counts {
   const t = zero();
   list.forEach((c) => {
-    t.total += c.total; t.pme += c.pme; t.pmf += c.pmf; t.common += c.common; t.missing += c.missing;
+    t.total += c.total; t.pme += c.pme; t.pmf += c.pmf; t.common += c.common; t.missing += c.missing; t.trainee += c.trainee;
   });
   return t;
 }

@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Icon } from './ui';
-import { isConfirmAdmin } from '../data/scope';
+import { isConfirmAdmin, perm } from '../data/scope';
 import type { FileRec, Office, Staff, StaffRequest } from '../data/types';
 import { cls, fmtDate, fmtDateTime, todayYmd } from '../lib/util';
 import { saveFile } from '../lib/excel';
@@ -52,7 +52,8 @@ export function FormFiles({ r, compact }: { r: StaffRequest; compact?: boolean }
   const files = model.files.filter((f) => f.requestId === r.id).sort((a, z) => a.uploadedAt.localeCompare(z.uploadedAt));
   const open = r.status === 'Pending';
   const canBlank = open && isConfirmAdmin(me);
-  const canFilled = open && (isConfirmAdmin(me) || isHeadOf(me, office));
+  // v2.4: HR&Admin of the Region too; the office head only while the FORM switch is on
+  const canFilled = open && (isConfirmAdmin(me) || (!!office && ((me.role === 'HRA' && (!me.regionId || me.regionId === office.regionId)) || (isHeadOf(me, office) && perm(me, 'FORM', office)))));
   const upload = (k: FileRec['kind']) => { setKind(k); pick.current?.click(); };
   const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];

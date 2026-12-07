@@ -9,7 +9,8 @@
  */
 export type Role = 'Admin' | 'HO' | 'RM' | 'AM' | 'BM' | 'HRA' | 'Staff';
 export type OfficeType = 'Region Office' | 'Area Office' | 'Branch';
-export type Program = 'PME' | 'PMF' | 'Common';
+/** v2.4: "Common" is gone — staff without a tag have ''. Only some designations carry PME / PMF. */
+export type Program = 'PME' | 'PMF' | '';
 export type DesignationLevel = 'Region' | 'Area' | 'Branch';
 export type StaffStatus = 'Active' | 'Removed';
 /** Resignations go through the Resign button and set the reason "Resigned". Remove is mostly for "Added by mistake". */
@@ -161,6 +162,24 @@ export interface StaffRequest {
   undoneBy: string | null;
   undoneAt: string | null;
 }
+/** v2.4 feature switches. */
+export type Feature = 'LEAVE' | 'TRANSFER' | 'RESIGN' | 'HIRE' | 'REMOVE' | 'EDIT' | 'REMARKS' | 'REVIEW' | 'FORM';
+export const FEATURES: { id: Feature; name: string; hint: string }[] = [
+  { id: 'LEAVE', name: 'Leave', hint: 'Record leave' },
+  { id: 'TRANSFER', name: 'Transfer', hint: 'Start transfers' },
+  { id: 'RESIGN', name: 'Resign', hint: 'Start resignations' },
+  { id: 'HIRE', name: 'New hire', hint: 'Add new staff and trainees' },
+  { id: 'REMOVE', name: 'Delete', hint: 'Remove someone (added by mistake, terminated…)' },
+  { id: 'EDIT', name: 'Edit details', hint: 'Change name, ID, designation, dates' },
+  { id: 'REMARKS', name: 'Edit remarks', hint: 'Change the remark only' },
+  { id: 'REVIEW', name: 'Mark as reviewed', hint: '"No changes" button' },
+  { id: 'FORM', name: 'Upload filled confirmation form', hint: 'Send back the evaluation form' },
+];
+export type SwitchRole = 'BM' | 'AM' | 'RM' | 'HRA' | 'HO';
+export const SWITCH_ROLES: SwitchRole[] = ['BM', 'AM', 'RM', 'HRA', 'HO'];
+export interface PermRow { feature: Feature; role: SwitchRole; regionId: string; enabled: boolean }
+export interface OfficeComment { id: string; officeId: string; body: string; authorUser: string; author: string; authorRole: string; createdAt: string; editedAt: string | null }
+
 /** A file on a confirmation: BLANK = form sent by the Confirmation admin, FILLED = sent back by the BM. */
 export interface FileRec {
   id: string;
@@ -267,7 +286,7 @@ export interface Activity {
   readByAdmin: boolean;
 }
 
-export interface Designation { name: string; level: DesignationLevel; order: number; retired: boolean; abbr: string }
+export interface Designation { name: string; level: DesignationLevel; order: number; retired: boolean; abbr: string; needsProgram?: boolean }
 
 export interface Settings {
   staleDays: number;
@@ -280,7 +299,7 @@ export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
   Branch: 'Branch',
 };
 
-export const PROGRAMS: Program[] = ['PME', 'PMF', 'Common'];
+export const PROGRAMS: Program[] = ['PME', 'PMF'];
 export const REMOVE_REASONS: RemoveReason[] = ['Added by mistake', 'Terminated', 'Retired', 'Deceased', 'Other'];
 export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
 export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];

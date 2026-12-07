@@ -75,7 +75,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
               <th className="text-right">Staff</th>
               <th className="text-right">PME</th>
               <th className="text-right">PMF</th>
-              <th className="text-right">Common</th>
+              <th className="text-right">Trainees</th>
               <th className="text-right">Updated</th>
               <th className="text-right">Not updated</th>
               <th className="text-right">% updated</th>
@@ -104,7 +104,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
                   <td className="text-right font-medium"><NumLink n={r.c.total} onClick={drillOffices} /></td>
                   <td className="text-right"><NumLink n={r.c.pme} onClick={drillOffices} /></td>
                   <td className="text-right"><NumLink n={r.c.pmf} onClick={drillOffices} /></td>
-                  <td className="text-right"><NumLink n={r.c.common} onClick={drillOffices} /></td>
+                  <td className="text-right"><NumLink n={r.c.trainee} onClick={drillOffices} /></td>
                   <td className="text-right"><NumLink n={r.updated} onClick={drillOffices} tone="text-ok" /></td>
                   <td className="text-right"><NumLink n={r.offices.length - r.updated} onClick={() => goOffices(regionId, areaId, true)} tone="text-danger" /></td>
                   <td className="num text-right">{pct(r.updated, r.offices.length)}</td>
@@ -119,7 +119,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
               <td className="num text-right">{t.c.total.toLocaleString('en-US')}</td>
               <td className="num text-right">{t.c.pme.toLocaleString('en-US')}</td>
               <td className="num text-right">{t.c.pmf.toLocaleString('en-US')}</td>
-              <td className="num text-right">{t.c.common.toLocaleString('en-US')}</td>
+              <td className="num text-right">{t.c.trainee.toLocaleString('en-US')}</td>
               <td className="num text-right">{t.u}</td>
               <td className="num text-right">{t.n - t.u}</td>
               <td className="num text-right">{pct(t.u, t.n)}</td>
@@ -135,9 +135,9 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
     const sinceNote = `Updated = changed or reviewed on or after ${fmtDate(f.since)}`;
     const groupSheet = (rows: GroupRow[], kind: 'region' | 'area') => {
       const t = totalsRow(rows);
-      const headers = [...(kind === 'area' ? ['Region'] : []), kind === 'region' ? 'Region' : 'Area', 'Offices', 'Staff', 'PME', 'PMF', 'Common', 'Updated', 'Not updated', '% updated', 'Latest update'];
-      const body = rows.map((r) => [...(kind === 'area' ? [r.region ?? ''] : []), r.name, r.offices.length, r.c.total, r.c.pme, r.c.pmf, r.c.common, r.updated, r.offices.length - r.updated, r.offices.length ? Math.round((r.updated / r.offices.length) * 100) / 100 : 0, r.latest ? fmtDate(r.latest) : 'Never']);
-      body.push([...(kind === 'area' ? [''] : []), 'Total', t.n, t.c.total, t.c.pme, t.c.pmf, t.c.common, t.u, t.n - t.u, t.n ? Math.round((t.u / t.n) * 100) / 100 : 0, t.latest ? fmtDate(t.latest) : '']);
+      const headers = [...(kind === 'area' ? ['Region'] : []), kind === 'region' ? 'Region' : 'Area', 'Offices', 'Staff', 'PME', 'PMF', 'Trainees (not in staff)', 'Updated', 'Not updated', '% updated', 'Latest update'];
+      const body = rows.map((r) => [...(kind === 'area' ? [r.region ?? ''] : []), r.name, r.offices.length, r.c.total, r.c.pme, r.c.pmf, r.c.trainee, r.updated, r.offices.length - r.updated, r.offices.length ? Math.round((r.updated / r.offices.length) * 100) / 100 : 0, r.latest ? fmtDate(r.latest) : 'Never']);
+      body.push([...(kind === 'area' ? [''] : []), 'Total', t.n, t.c.total, t.c.pme, t.c.pmf, t.c.trainee, t.u, t.n - t.u, t.n ? Math.round((t.u / t.n) * 100) / 100 : 0, t.latest ? fmtDate(t.latest) : '']);
       return { headers, rows: body };
     };
     let sheet;
@@ -146,15 +146,15 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
     else if (tab === 'office')
       sheet = {
         name: 'Office Summary', title: `Office Summary — ${sinceNote}`,
-        headers: ['Region', 'Area', 'Type', 'Office', 'Total', 'PME', 'PMF', 'Common', 'Last updated', 'Last reviewed', 'Updated by', 'Status'],
+        headers: ['Region', 'Area', 'Type', 'Office', 'Total', 'PME', 'PMF', 'Trainees (not in total)', 'Last updated', 'Last reviewed', 'Updated by', 'Status'],
         rows: officeRows.map((o) => {
           const c = counts.get(o.id)!;
-          return [model.regionById.get(o.regionId)?.name, o.areaId ? model.areaById.get(o.areaId)?.name : 'Region Office', o.type, model.label(o), c.total, c.pme, c.pmf, c.common, o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : 'Never', o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : '', o.lastUpdatedBy ?? '', updatedSince(o, f.since) ? 'Updated' : 'Not updated'];
+          return [model.regionById.get(o.regionId)?.name, o.areaId ? model.areaById.get(o.areaId)?.name : 'Region Office', o.type, model.label(o), c.total, c.pme, c.pmf, c.trainee, o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : 'Never', o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : '', o.lastUpdatedBy ?? '', updatedSince(o, f.since) ? 'Updated' : 'Not updated'];
         }),
       };
     else {
       const rows = designationRows(filteredStaff, GLOBAL_ORDER).map(([d, r]) => [d, r.pme, r.pmf, r.common, r.pme + r.pmf + r.common + r.missing]);
-      sheet = { name: 'Designation Summary', headers: ['Designation', 'PME', 'PMF', 'Common', 'Total'], rows };
+      sheet = { name: 'Designation Summary', headers: ['Designation', 'PME', 'PMF', 'No tag', 'Total'], rows };
     }
     return act(() => downloadXlsx(`${sheet.name.replace(/ /g, '_')}_${fileStamp()}.xlsx`, [sheet]));
   };
@@ -232,7 +232,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
             <thead>
               <tr>
                 <th>Region</th><th>Area</th><th>Type</th><th>Office</th>
-                <th className="text-right">Total</th><th className="text-right">PME</th><th className="text-right">PMF</th><th className="text-right">Common</th>
+                <th className="text-right">Total</th><th className="text-right">PME</th><th className="text-right">PMF</th><th className="text-right">Trainees</th>
                 <th>Last updated</th><th>Last reviewed</th><th>Updated by</th>
               </tr>
             </thead>
@@ -249,7 +249,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
                     <td className="text-right font-medium"><NumLink n={c.total} onClick={() => nav({ page: 'office', id: o.id })} /></td>
                     <td className="num text-right">{c.pme}</td>
                     <td className="num text-right">{c.pmf}</td>
-                    <td className="num text-right">{c.common}</td>
+                    <td className="num text-right text-muted">{c.trainee || ''}</td>
                     <td className={cls('whitespace-nowrap', !upd && 'font-medium text-danger')}>{o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : S.notUpdated}</td>
                     <td className={cls('whitespace-nowrap', !upd && !o.lastUpdatedOn && 'text-danger')}>{o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : <span className="text-muted">—</span>}</td>
                     <td className="whitespace-nowrap text-muted">{o.lastUpdatedBy ?? ''}</td>

@@ -18,6 +18,9 @@ const paths: Record<string, ReactNode> = {
   undo: <><path d="M9 14 4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></>,
   move: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
   chevron: <><path d="m9 18 6-6-6-6" /></>,
+  comment: <><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" /></>,
+  shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" /><path d="m9 12 2 2 4-4" /></>,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
   alert: <><path d="M12 9v4M12 17h.01" /><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /></>,
   calendar: <><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></>,
@@ -40,10 +43,10 @@ export function Icon({ name, className = 'h-4 w-4' }: { name: keyof typeof paths
 const progCls: Record<string, string> = {
   PME: 'bg-pme/10 text-pme ring-1 ring-inset ring-pme/30',
   PMF: 'bg-pmf/10 text-pmf ring-1 ring-inset ring-pmf/30',
-  Common: 'bg-common/10 text-common ring-1 ring-inset ring-common/30',
 };
-export function ProgramChip({ p }: { p: Program | '' }) {
-  if (!p) return <span className="chip bg-danger-soft text-danger">Missing</span>;
+/** PME / PMF tag. No tag: a dash, or a red "Missing" when the designation needs one (`need`). */
+export function ProgramChip({ p, need }: { p: Program | ''; need?: boolean }) {
+  if (!p) return need ? <span className="chip bg-danger-soft text-danger">Missing</span> : <span className="text-muted" title="No PME / PMF tag">—</span>;
   return <span className={cls('chip', progCls[p])}>{p}</span>;
 }
 

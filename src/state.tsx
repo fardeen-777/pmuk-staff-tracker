@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as store from './data/store';
+import { setPermRows } from './data/scope';
 import type { Activity, RequestKind } from './data/types';
 
 export type SummaryTab = 'region' | 'area' | 'office' | 'designation';
@@ -14,6 +15,8 @@ export type Route =
   | { page: 'transfers' }
   | { page: 'resign' }
   | { page: 'probations' }
+  | { page: 'trainees' }
+  | { page: 'permissions' }
   | { page: 'requests'; kind?: RequestKind }
   | { page: 'admin'; tab: AdminTab };
 
@@ -31,6 +34,8 @@ export function parseHash(h: string): Route {
   if (s === 'transfers') return { page: 'transfers' };
   if (s === 'resign' || s === 'resignations') return { page: 'resign' };
   if (s === 'probations') return { page: 'probations' };
+  if (s === 'trainees') return { page: 'trainees' };
+  if (s === 'permissions') return { page: 'permissions' };
   if (s === 'requests') return { page: 'requests' };
   const rk = s.match(/^requests-(hire|transfer|resign|remove)$/);
   if (rk) return { page: 'requests', kind: rk[1].toUpperCase() as RequestKind };
@@ -51,6 +56,8 @@ export function toHash(r: Route): string {
     case 'transfers': return 'transfers';
     case 'resign': return 'resignations';
     case 'probations': return 'probations';
+    case 'trainees': return 'trainees';
+    case 'permissions': return 'permissions';
     case 'requests': return r.kind ? `requests-${r.kind.toLowerCase()}` : 'requests';
     case 'admin': return 'admin-' + r.tab;
   }
@@ -135,7 +142,9 @@ export function AppProvider({ initial, onLogout, children }: { initial: store.Mo
 
   const refresh = useCallback(async () => {
     try {
-      setModel(await store.loadModel());
+      const m = await store.loadModel();
+      setPermRows(m.perms ?? []);
+      setModel(m);
       setVersion((v) => v + 1);
     } catch {
       onLogout('Your session ended. Please sign in again.');

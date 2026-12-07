@@ -5,6 +5,7 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Icon, Modal, Notice, PageHead, ProgramChip, Stat } from '../components/ui';
 import { RequestDecision, type DecisionMode } from '../components/StaffDialogs';
+import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
 import { FormFiles, formStatus, latest } from '../components/ConfirmForms';
 import { isConfirmAdmin, stepIsMine } from '../data/scope';
 import type { Staff, StaffRequest } from '../data/types';
@@ -26,7 +27,8 @@ export function ProbationsPage() {
   const confirmer = isConfirmAdmin(me);
   const blank = { q: '', regionId: '', from: '', to: '', status: '' as Status, day: '' };
   const [f, setF] = useState(blank);
-  const [view, setView] = useState<'list' | 'month'>('list');
+  const [view, setView] = useState<'list' | 'month' | 'records'>('list');
+  const [recStatus, setRecStatus] = useState<RecStatus>('Done');
   const [month, setMonth] = useState(monthOf(todayYmd()));
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
   const [bulk, setBulk] = useState<File[] | null>(null);
@@ -164,9 +166,9 @@ export function ProbationsPage() {
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="inline-flex rounded-md border border-line p-0.5" role="tablist">
-          {(['list', 'month'] as const).map((v) => (
+          {(['list', 'month', 'records'] as const).map((v) => (
             <button key={v} role="tab" aria-selected={view === v} className={cls('rounded px-3 py-1 text-sm font-medium', view === v ? 'bg-brand-soft text-brand' : 'text-muted')} onClick={() => { setView(v); set({ day: '' }); }}>
-              {v === 'list' ? 'List' : 'Month view'}
+              {v === 'list' ? 'On probation' : v === 'month' ? 'Month view' : 'Confirmation records'}
             </button>
           ))}
         </div>
@@ -203,6 +205,14 @@ export function ProbationsPage() {
         </div>
       )}
 
+      {view === 'records' ? (() => {
+        const list = (recStatus === 'Done' ? model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Approved').sort((a, z) => (z.decidedAt ?? '').localeCompare(a.decidedAt ?? ''))
+          : requestsWith(model.requests, ['CONFIRM'], recStatus)).filter((r) => { const q = f.q.trim().toLowerCase(); return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q); });
+        return <>
+          <StatusFilter value={recStatus} onChange={setRecStatus} counts={{ ...countRequests(model.requests, ['CONFIRM']), Done: model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Approved').length }} />
+          <RequestRecords list={list} empty={recStatus === 'Done' ? 'Nobody confirmed through the tracker yet.' : `No ${recStatus.toLowerCase()} confirmations.`} />
+        </>;
+      })() : <>
       <div className="mb-2 text-sm text-muted">{rows.length} {rows.length === 1 ? 'person' : 'people'}</div>
       <div className="panel tbl-wrap max-h-[75vh]">
         <table className="tbl">
@@ -250,6 +260,7 @@ export function ProbationsPage() {
           </tbody>
         </table>
       </div>
+      </>}
 
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
       {bulk && <BulkUpload files={bulk} onClose={() => setBulk(null)} />}

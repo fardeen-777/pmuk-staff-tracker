@@ -38,7 +38,7 @@ const map = plan.offices.map((o) => {
   const head = (d: (x: string) => boolean) => st.filter((s) => d(s.designation)).map((s) => `${s.name} (${s.staffId})`).join('; ');
   return {
     region: reg.get(o.regionId), area: o.areaId ? area.get(o.areaId) : '', office: o.name, type: o.type, staff: st.length,
-    pme: st.filter((s) => s.program === 'PME').length, pmf: st.filter((s) => s.program === 'PMF').length, common: st.filter((s) => s.program === 'Common').length,
+    pme: st.filter((s) => s.program === 'PME').length, pmf: st.filter((s) => s.program === 'PMF').length, common: st.filter((s) => !s.program).length,
     manager: o.type === 'Branch' ? head((d) => d === 'Branch Manager') : o.type === 'Area Office' ? head((d) => d.includes('Area Manager')) : head((d) => d.includes('Regional Manager')),
     hra: o.type === 'Region Office' ? head((d) => d.includes('(HR&Admin)')) : '',
   };

@@ -5,7 +5,7 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
+import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
   type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
@@ -36,6 +36,10 @@ interface Loaded {
   requests?: StaffRequest[]; // missing until the database is updated to v2.2
   notices?: Notice[];
   files?: FileRec[]; // v2.3
+  perms?: PermRow[]; // v2.4
+  comments?: OfficeComment[];
+  commentSeen?: Record<string, string>;
+  traineeTotals?: Record<string, number>;
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -229,6 +233,10 @@ export async function loadModel(): Promise<Model> {
     requests: d.requests ?? [],
     notices: d.notices ?? [],
     files: d.files ?? [],
+    perms: d.perms ?? [],
+    comments: d.comments ?? [],
+    commentSeen: d.commentSeen ?? {},
+    traineeTotals: d.traineeTotals ?? {},
     designations: d.designations,
     settings: d.settings,
     unread: d.unread,
@@ -304,8 +312,27 @@ export async function applyResignation(i: ResignInput): Promise<ActResult> {
 }
 
 // ---------------------------------------------------------------- requests (v2.2)
-export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, force?: boolean): Promise<void> {
-  await act('api_request_act', { p_id: id, p_approve: approve, p_note: note, p_effective_on: effectiveOn || null, p_force: !!force });
+export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, force?: boolean,
+  next?: { designation: string; program: string }): Promise<void> {
+  await act('api_request_act', { p_id: id, p_approve: approve, p_note: note, p_effective_on: effectiveOn || null, p_force: !!force, p_new: next ?? null });
+}
+// ---------------------------------------------------------------- v2.4
+export async function updateRemarks(ref: string, remarks: string): Promise<void> {
+  await act('api_update_remarks', { p_ref: ref, p_remarks: remarks });
+}
+export async function setPerm(feature: string, role: string, regionId: string, enabled: boolean | null): Promise<void> {
+  await act('api_perm_set', { p_feature: feature, p_role: role, p_region: regionId, p_enabled: enabled });
+}
+export async function saveComment(officeId: string, body: string, id?: string): Promise<void> {
+  await act('api_comment_save', { p_office_id: officeId, p_body: body, p_id: id ?? null });
+}
+export async function deleteComment(id: string): Promise<void> {
+  await act('api_comment_delete', { p_id: id });
+}
+export async function markCommentSeen(officeId: string): Promise<void> {
+  if (cache) cache = { ...cache, commentSeen: { ...(cache.commentSeen ?? {}), [officeId]: new Date().toISOString() } };
+  await withToken('api_comment_seen', { p_office_id: officeId });
+  listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
 }
 export async function cancelRequest(id: string, note: string): Promise<void> {
   await act('api_request_cancel', { p_id: id, p_note: note });

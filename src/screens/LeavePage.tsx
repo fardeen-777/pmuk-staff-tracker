@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useAction, useApp } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
-import { LeaveDialog, LeaveStatusChip } from '../components/StaffDialogs';
-import { LEAVE_CATEGORIES, LEAVE_TYPES, type Leave } from '../data/types';
+import { LeaveDialog, LeaveStatusChip, RequestDecision } from '../components/StaffDialogs';
+import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { LEAVE_CATEGORIES, LEAVE_TYPES, type Leave, type StaffRequest } from '../data/types';
 import { leaveDays, leaveStatus, type LeaveStatus } from '../lib/leave';
 import { fmtDate } from '../lib/util';
 import { downloadXlsx, fileStamp } from '../lib/excel';
@@ -15,6 +16,23 @@ export function LeavePage() {
   const act = useAction();
   const [f, setF] = useState({ status: '' as StatusFilter, regionId: '', areaId: '', officeId: '', category: '', type: '', from: '', to: '', q: '' });
   const [open, setOpen] = useState<Leave | null>(null);
+  const [status, setStatus] = useState<RecStatus>('Done');
+  const [undoing, setUndoing] = useState<StaffRequest | null>(null);
+  const admin = model.me.role === 'Admin';
+  /** The latest finished request behind each leave (recorded or changed through the tracker since v2.4): Undo reverses it. */
+  const reqOf = useMemo(() => {
+    const m = new Map<string, StaffRequest>();
+    for (const r of model.requests) if (r.kind === 'LEAVE' && r.status === 'Approved' && r.resultRef) {
+      const had = m.get(r.resultRef);
+      if (!had || (had.decidedAt ?? '') < (r.decidedAt ?? '')) m.set(r.resultRef, r);
+    }
+    return m;
+  }, [model.requests]);
+  const counts = { ...countRequests(model.requests, ['LEAVE']), Done: model.leaves.filter((l) => !l.cancelled).length };
+  const reqRows = status === 'Done' ? [] : requestsWith(model.requests, ['LEAVE'], status).filter((r) => {
+    const q = f.q.trim().toLowerCase();
+    return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
+  });
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
   const officeOf = (l: Leave) => model.allOfficeById.get(model.staff.find((s) => s.id === l.staffRef)?.officeId ?? l.officeId);
@@ -56,7 +74,7 @@ export function LeavePage() {
     <>
       <PageHead
         title="Leave"
-        sub="Everyone on leave now, coming up and in the past. To record new leave, open the office roster and press Leave next to the person."
+        sub="Everyone on leave now, coming up and in the past, plus leave requests by status. To record new leave, open the office roster and press Leave next to the person."
         actions={<button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>}
       />
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -73,7 +91,7 @@ export function LeavePage() {
           <input id="lf-q" className="input" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         </div>
         <div>
-          <label className="label" htmlFor="lf-status">Status</label>
+          <label className="label" htmlFor="lf-status">Leave state</label>
           <select id="lf-status" className="input" value={f.status} onChange={(e) => set({ status: e.target.value as StatusFilter })}>
             <option value="">All (not cancelled)</option>
             <option>On leave now</option>
@@ -136,17 +154,30 @@ export function LeavePage() {
         </div>
       </div>
 
+      <StatusFilter value={status} onChange={setStatus} counts={counts} />
+      {status !== 'Done' ? (
+        <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} leave requests.`} />
+      ) : <>
       <div className="mb-2 text-sm text-muted">{rows.length} leave record{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr><th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Type</th><th>Category</th><th>Note</th><th>Recorded by</th></tr>
+            <tr>{admin && <th className="w-px" />}<th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Type</th><th>Category</th><th>Note</th><th>Recorded by</th></tr>
           </thead>
           <tbody>
             {rows.map((l) => {
               const nowAt = officeOf(l);
               return (
                 <tr key={l.id} className="cursor-pointer" onClick={() => setOpen(l)}>
+                  {admin && (
+                    <td className="whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      {reqOf.has(l.id) && !(l.cancelled && !reqOf.get(l.id)!.payload.prev) && (
+                        <button className="btn btn-sm" onClick={() => setUndoing(reqOf.get(l.id)!)} aria-label={`Undo leave of ${l.name}`} title={reqOf.get(l.id)!.payload.prev ? 'Put back the dates before the last change' : 'Delete this leave'}>
+                          <Icon name="undo" className="h-3.5 w-3.5" /> Undo
+                        </button>
+                      )}
+                    </td>
+                  )}
                   <td><LeaveStatusChip l={l} /></td>
                   <td className="whitespace-nowrap font-mono text-[13px]">{l.staffId}</td>
                   <td className="min-w-[9rem] font-medium"><button className="link text-left">{l.name}</button></td>
@@ -162,10 +193,12 @@ export function LeavePage() {
                 </tr>
               );
             })}
-            {!rows.length && <tr><td colSpan={12} className="py-8 text-center text-muted">No leave matches these filters.</td></tr>}
+            {!rows.length && <tr><td colSpan={13} className="py-8 text-center text-muted">No leave matches these filters.</td></tr>}
           </tbody>
         </table>
       </div>
+      </>}
+      {undoing && <RequestDecision r={undoing} mode="undo" onClose={() => setUndoing(null)} />}
       {open && openStaff && <LeaveDialog staff={openStaff} edit={leaveStatus(open) === 'On leave now' || leaveStatus(open) === 'Upcoming' ? open : undefined} onClose={() => setOpen(null)} />}
     </>
   );

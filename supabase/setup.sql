@@ -54,7 +54,7 @@ create table app.staff (
   staff_id text not null,
   name text not null,
   designation text not null default '',
-  program text not null default '' check (program in ('', 'PME', 'PMF', 'Common')),
+  program text not null default '' check (program in ('', 'PME', 'PMF')),  -- v2.4: "Common" is gone; no tag = ''
   remarks text not null default '',
   office_id text not null references app.offices(id),
   dob date, joined_on date,
@@ -143,6 +143,23 @@ create table app.files (
 );
 create index on app.files (request_id);
 
+-- v2.4: feature switches. One row per feature × role, region_id '' = every Region; a Region row overrides it. No row = on.
+create table app.perms (
+  feature text not null, role text not null, region_id text not null default '', enabled boolean not null,
+  updated_by text, updated_at timestamptz not null default now(),
+  primary key (feature, role, region_id)
+);
+
+-- v2.4: office comment box (running log per office) and who has seen what
+create table app.office_comments (
+  id uuid primary key default gen_random_uuid(),
+  office_id text not null, body text not null,
+  author_user text not null, author_label text not null, author_role text not null,
+  created_at timestamptz not null default now(), edited_at timestamptz, deleted boolean not null default false
+);
+create index on app.office_comments (office_id);
+create table app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+
 -- Notifications ("bell"). Addressed to one login (user_id) or to whoever holds a role at a place
 -- (role + scope_id: BM → office, AM → area, RM / HR&Admin → region), so they follow the job, not the person.
 create table app.notices (
@@ -177,7 +194,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'files', 'meta'] loop
+  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'files', 'perms', 'office_comments', 'meta'] loop
     if t <> 'meta' then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -288,8 +305,24 @@ create function app.can_view(a app.actor, o app.offices) returns boolean languag
     when 'AM' then o.area_id is not null and o.area_id = a.area_id
     when 'BM' then o.id = a.office_id
     else false end $$;
-create function app.can_edit(a app.actor, o app.offices) returns boolean language sql immutable as $$
-  select o.is_active and a.role in ('Admin', 'HO', 'RM', 'AM', 'BM') and app.can_view(a, o) $$;
+-- ---- feature switches (v2.4) -----------------------------------------------------------------------------------------
+-- Features: LEAVE, TRANSFER, RESIGN, HIRE, REMOVE, EDIT, REMARKS, REVIEW, FORM. Roles: BM, AM, RM, HRA, HO. HO HRM: always on.
+/** Is this role switched on for this feature in this Region? (Region row, then the all-Regions row, then on.) */
+create function app.role_on(p_role text, p_feature text, p_region text) returns boolean language sql stable as $$
+  select case when p_role = 'Admin' then true else coalesce(
+    (select enabled from app.perms where feature = p_feature and role = p_role and region_id = coalesce(p_region, '') and coalesce(p_region, '') <> ''),
+    (select enabled from app.perms where feature = p_feature and role = p_role and region_id = ''),
+    true) end $$;
+create function app.perm(a app.actor, p_feature text, p_region text) returns boolean language sql stable as $$
+  select a.role = 'Admin' or app.role_on(a.role, p_feature, p_region) $$;
+create function app.feature_name(f text) returns text language sql immutable as $$
+  select case f when 'LEAVE' then 'Leave' when 'TRANSFER' then 'Transfers' when 'RESIGN' then 'Resignations' when 'HIRE' then 'New hires'
+    when 'REMOVE' then 'Delete' when 'EDIT' then 'Edit details' when 'REMARKS' then 'Edit remarks' when 'REVIEW' then 'Mark as reviewed'
+    when 'FORM' then 'Upload filled confirmation form' else f end $$;
+create function app.can_edit(a app.actor, o app.offices, p_feature text default 'EDIT') returns boolean language sql stable as $$
+  select o.is_active and a.role in ('Admin', 'HO', 'RM', 'AM', 'BM', 'HRA') and app.can_view(a, o) and app.perm(a, p_feature, o.region_id) $$;
+
+
 create function app.can_transfer(a app.actor, f app.offices, t app.offices) returns boolean language sql immutable as $$
   select a.role in ('Admin', 'HO', 'HRA') and f.is_active and app.can_view(a, f) and t.is_active and app.can_view(a, t) $$;
 
@@ -320,6 +353,14 @@ create function app.level_of(t text) returns text language sql immutable as $$
 create function app.allowed_designation(o app.offices, d text) returns boolean language sql stable as $$
   select exists (select 1 from jsonb_array_elements(app.designations()) x
     where x->>'level' = app.level_of(o.type) and x->>'name' = d and not coalesce((x->>'retired')::boolean, false)) $$;
+
+/** v2.4: does this designation carry a PME / PMF tag? (Admin → Designations tick box; the defaults below until it is set.) */
+create function app.needs_program(d text) returns boolean language sql stable as $$
+  select coalesce(
+    (select (x->>'needsProgram')::boolean from jsonb_array_elements(app.designations()) x where x->>'name' = d and x ? 'needsProgram' limit 1),
+    d in ('Branch Manager', 'Senior Manager & Area Manager', 'Assistant Director & Regional Manager', 'Assistant Director (Recovery)',
+      'Assistant Branch Manager (Loan)', 'Assistant Branch Manager (Loan) (Recovery)', 'Community Manager-1', 'Community Manager-1 (Recovery)',
+      'Community Manager-2', 'Community Manager-2 (Recovery)', 'Recovery Officer (BM)')) $$;
 
 create function app.abbr_for(d text) returns text language sql stable as $$
   select coalesce((select x->>'abbr' from jsonb_array_elements(app.designations()) x where x->>'name' = d and coalesce(x->>'abbr', '') <> '' limit 1), 'staff') $$;
@@ -434,7 +475,7 @@ begin
   if o.id is null then perform app.fail('Office not found.'); end if;
   if not app.can_edit(a, o) then
     perform app.fail(case when not o.is_active then 'This office is deactivated.'
-      when a.role = 'HRA' then 'HR&Admin can make transfers only.' else 'You cannot edit this office.' end);
+      when not app.perm(a, 'EDIT', o.region_id) then 'Edit details is switched off for you. Ask HO HRM.' else 'You cannot edit this office.' end);
   end if;
   return o;
 end $$;
@@ -533,8 +574,16 @@ begin
     'leaves', coalesce((select jsonb_agg(app.j_leave(l) order by l.date_from desc) from app.leaves l
       where l.staff_ref in (select id from _scope_staff) or wide or l.office_id in (select id from _scope_offices)), '[]'),
     'requests', coalesce((select jsonb_agg(app.j_request(r) order by r.created_at desc) from app.requests r
-      where wide or r.created_by_user = a.user_id or r.office_id in (select id from _scope_offices) or r.to_office_id in (select id from _scope_offices)
-        or exists (select 1 from jsonb_array_elements(r.steps) st where app.matches(a, st->>'role', st->>'scope'))), '[]'),
+      where wide or r.created_by_user = a.user_id
+        or (r.status not in ('Rejected', 'Cancelled') and (r.office_id in (select id from _scope_offices) or r.to_office_id in (select id from _scope_offices)
+          or exists (select 1 from jsonb_array_elements(r.steps) st where app.matches(a, st->>'role', st->>'scope'))))), '[]'),
+    'perms', coalesce((select jsonb_agg(jsonb_build_object('feature', x.feature, 'role', x.role, 'regionId', x.region_id, 'enabled', x.enabled)) from app.perms x), '[]'),
+    'comments', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'officeId', c.office_id, 'body', c.body, 'authorUser', c.author_user,
+        'author', c.author_label, 'authorRole', c.author_role, 'createdAt', app.iso(c.created_at), 'editedAt', app.iso(c.edited_at)) order by c.created_at desc)
+      from app.office_comments c where not c.deleted and c.office_id in (select id from _scope_offices)), '[]'),
+    'commentSeen', coalesce((select jsonb_object_agg(cs.office_id, app.iso(cs.seen_at)) from app.comment_seen cs where cs.user_id = a.user_id), '{}'),
+    'traineeTotals', coalesce((select jsonb_object_agg(x.name, x.n) from (select g.name, count(*) n from app.staff s join app.offices o on o.id = s.office_id
+      join app.regions g on g.id = o.region_id where s.status = 'Active' and s.designation = 'Trainee' group by g.name) x), '{}'),
     'notices', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'createdAt', app.iso(n.created_at), 'requestId', n.request_id, 'text', n.text,
         'read', exists (select 1 from app.notice_reads nr where nr.user_id = a.user_id and nr.notice_id = n.id)) order by n.id desc)
       from app.my_notices(a) n), '[]'),
@@ -626,7 +675,12 @@ begin
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
-  if v->>'program' not in ('PME', 'PMF', 'Common') then perform app.fail('PME / PMF is required.'); end if;
+  -- v2.4: PME / PMF only for the designations that carry it; trainees never; everyone else may stay untagged
+  if v->>'designation' = 'Trainee' then
+    v := v || jsonb_build_object('program', '', 'employment', 'Probation', 'probationMonths', coalesce((v->>'probationMonths')::int, 6));
+  end if;
+  if v->>'program' not in ('', 'PME', 'PMF') then v := v || jsonb_build_object('program', ''); end if;
+  if v->>'program' = '' and app.needs_program(v->>'designation') then perform app.fail('Choose PME or PMF for a ' || (v->>'designation') || '.'); end if;
   -- only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
   if v->>'dob' = '' and app.role_for(v->>'designation', o.type) <> 'Staff' and (existing.id is null or existing.designation <> v->>'designation') then
     perform app.fail('Date of birth is required for a Branch Manager, Area Manager, Regional Manager or HR&Admin.');
@@ -641,7 +695,7 @@ begin
   end if;
   if v->>'employment' not in ('Permanent', 'Probation') then perform app.fail('Choose Permanent or Probation.'); end if;
   if v->>'employment' = 'Probation' then
-    if coalesce((v->>'probationMonths')::int, 0) not in (3, 6) then perform app.fail('Choose a probation period: 3 or 6 months.'); end if;
+    if coalesce((v->>'probationMonths')::int, 0) not between 1 and 24 then perform app.fail('The probation period is 1 to 24 months.'); end if;
     if v->>'joinedOn' = '' then perform app.fail('The joining date is needed to count the probation period.'); end if;
   else
     v := v || jsonb_build_object('probationMonths', null);
@@ -681,6 +735,12 @@ begin
       'to', (v->>'employment') || coalesce(' (' || (v->>'probationMonths') || ' months)', ''));
   end if;
   if jsonb_array_length(ch) = 0 then return; end if;
+  -- v2.4: HO HRM hears about changes to personal details (name, Staff ID, date of birth, joining date, designation)
+  if a.role <> 'Admin' and exists (select 1 from jsonb_array_elements(ch) c where c->>'field' in ('Name', 'Staff ID', 'Date of birth', 'Joining date', 'Designation')) then
+    perform app.notify(null, app.actor_label(a) || ' changed ' || cur.name || ' (' || cur.staff_id || '), ' || app.label(o) || ': '
+      || (select string_agg((c->>'field') || ' ' || coalesce(nullif(c->>'from', ''), '—') || ' → ' || coalesce(nullif(c->>'to', ''), '—'), '; ')
+          from jsonb_array_elements(ch) c where c->>'field' in ('Name', 'Staff ID', 'Date of birth', 'Joining date', 'Designation')) || '.', 'Admin', null);
+  end if;
   update app.staff set staff_id = v->>'staffId', name = v->>'name', designation = v->>'designation', program = v->>'program',
     remarks = v->>'remarks', dob = nullif(v->>'dob', '')::date, joined_on = nullif(v->>'joinedOn', '')::date,
     employment = v->>'employment', probation_months = (v->>'probationMonths')::int,
@@ -693,6 +753,23 @@ begin
   end if;
   perform app.stamp(o.id, a);
   perform app.log(a, 'EDIT', o, nxt, ch);
+end $$;
+
+/** v2.4: change only the remark (Edit remarks switch). */
+create function public.api_update_remarks(p_token text, p_ref uuid, p_remarks text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; nr text := btrim(coalesce(p_remarks, '')); old text;
+begin
+  select * into cur from app.staff where id = p_ref for update;
+  if cur.id is null or cur.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  select * into o from app.offices where id = cur.office_id;
+  if not app.can_edit(a, o, 'REMARKS') then perform app.fail('You cannot edit remarks here.'); end if;
+  if length(nr) > 500 then perform app.fail('Keep the remark under 500 characters.'); end if;
+  if nr = cur.remarks then return; end if;
+  old := cur.remarks;
+  update app.staff set remarks = nr, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'EDIT', o, cur, jsonb_build_array(jsonb_build_object('field', 'Remarks', 'from', old, 'to', nr)), 'Remark changed');
 end $$;
 
 create function public.api_restore_staff(p_token text, p_ref uuid) returns void
@@ -723,7 +800,9 @@ create function public.api_mark_reviewed(p_token text, p_office_id text) returns
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); o app.offices;
 begin
-  o := app.editable_office(p_office_id, a);
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if not app.can_edit(a, o, 'REVIEW') then perform app.fail('You cannot mark this office as reviewed.'); end if;
   update app.offices set last_reviewed_on = now(), last_reviewed_by = app.actor_label(a) where id = o.id returning * into o;
   perform app.log(a, 'REVIEWED', o, null, '[]', 'Roster reviewed — no changes');
 end $$;
@@ -731,6 +810,10 @@ end $$;
 -- ---------------------------------------------------------------------------------------- leave
 -- v2.3: leave started by a BM (AM / RM for Area / Region Office staff) waits for HR&Admin or HO HRM (either one is enough).
 -- HR&Admin's and HO HRM's own entries go straight through. Ending a leave early or cancelling it goes straight through.
+
+create function app.leave_snapshot(l app.leaves) returns jsonb language sql immutable as $$
+  select jsonb_build_object('from', app.ymd(l.date_from), 'to', app.ymd(l.date_to), 'type', l.type, 'category', l.category, 'note', l.note,
+    'cancelled', l.cancelled) $$;
 
 /** Checks a leave entry; returns it cleaned up. */
 create function app.check_leave(st app.staff, i jsonb, lid uuid, p_req uuid default null) returns jsonb language plpgsql stable as $$
@@ -792,19 +875,26 @@ end $$;
 create function public.api_save_leave(p_token text, p_input jsonb) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); st app.staff; o app.offices; p jsonb; r app.requests; lid uuid := nullif(p_input->>'id', '')::uuid;
+  prevl app.leaves; lv app.leaves;
 begin
   select * into st from app.staff where id = (p_input->>'staffRef')::uuid;
   if st.id is null then perform app.fail('Staff record not found.'); end if;
   if st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
   select * into o from app.offices where id = st.office_id;
   if not app.can_start(a, o, 'LEAVE') then
-    perform app.fail(case when not o.is_active then 'This office is deactivated.'
-      else 'Leave is recorded by the Branch Manager (Area / Regional Manager for Area / Region Office staff), HR&Admin or HO HRM.' end);
+    perform app.fail(case when not o.is_active then 'This office is deactivated.' else app.start_rule('LEAVE') end);
   end if;
   p := app.check_leave(st, p_input, lid);
   if a.role in ('Admin', 'HRA') then
-    perform app.do_leave(a, st, o, p, true);
-    return jsonb_build_object('applied', true);
+    if lid is not null then
+      select * into prevl from app.leaves where id = lid;
+      p := p || jsonb_build_object('prev', app.leave_snapshot(prevl));
+    end if;
+    lv := app.do_leave(a, st, o, p, true);
+    -- v2.4: kept as a finished request too, so it shows in the Leave records and HO HRM can undo it
+    r := app.new_request(a, 'LEAVE', st, o, null, p || jsonb_build_object('requestedBy', app.actor_label(a), 'direct', true), '[]'::jsonb);
+    update app.requests set status = 'Approved', decided_by = app.actor_label(a), decided_at = now(), result_ref = lv.id::text where id = r.id;
+    return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
   p := p || jsonb_build_object('requestedBy', app.actor_label(a));
   r := app.new_request(a, 'LEAVE', st, o, null, p, app.leave_steps(o));
@@ -893,21 +983,30 @@ create function app.head_role(o app.offices) returns text language sql immutable
   select case o.type when 'Branch' then 'BM' when 'Area Office' then 'AM' else 'RM' end $$;
 
 /** Chains. Transfers are validated on the person's (source) side; the destination is told. */
+/** Chains. Transfers are validated on the person's (source) side; the destination is told.
+    v2.4: a validator whose feature switch is off drops out; if nobody is left, HO HRM validates. */
 create function app.chain(p_kind text, o app.offices) returns jsonb language sql stable as $$
-  select case p_kind
-    when 'TRANSFER' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_TRANSFER', o), app.mk_step('Admin', o))
-    when 'RESIGN' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_RESIGN', o), app.mk_step('Admin', o))
-    when 'HIRE' then jsonb_build_array(app.mk_step('HRA', o), app.mk_step('HO_HIRING', o), app.mk_step('Admin', o))
-    when 'LEAVE' then jsonb_build_array(app.mk_step('HRA', o))
-    when 'CONFIRM' then jsonb_build_array(app.mk_step('HO_CONFIRM', o), app.mk_step('Admin', o))
-    else jsonb_build_array(app.mk_step('Admin', o)) end $$;
+  with want as (
+    select x.role, x.n from (values
+      ('TRANSFER', 'HRA', 1), ('TRANSFER', 'HO_TRANSFER', 2), ('TRANSFER', 'Admin', 3),
+      ('RESIGN', 'HRA', 1), ('RESIGN', 'HO_RESIGN', 2), ('RESIGN', 'Admin', 3),
+      ('HIRE', 'HRA', 1), ('HIRE', 'HO_HIRING', 2), ('HIRE', 'Admin', 3),
+      ('LEAVE', 'HRA', 1),
+      ('CONFIRM', 'HO_CONFIRM', 1), ('CONFIRM', 'Admin', 2),
+      ('REMOVE', 'Admin', 1)) x(kind, role, n)
+    where x.kind = p_kind
+      and (p_kind = 'CONFIRM' or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
+  )
+  select coalesce((select jsonb_agg(app.mk_step(w.role, o) order by w.n) from want w), jsonb_build_array(app.mk_step('Admin', o))) $$;
 create function app.leave_steps(o app.offices) returns jsonb language sql stable as $$ select app.chain('LEAVE', o) $$;
 
-/** May this person start a transfer / resignation / new hire / leave for staff of this office? */
+/** May this person start a transfer / resignation / new hire / leave for staff of this office?
+    v2.4: HO Users can start them too (new hires: the Hiring admin only), and every non-Admin needs the feature switched on. */
 create function app.can_start(a app.actor, o app.offices, p_kind text, p_target text default 'Staff') returns boolean language sql stable as $$
-  select coalesce(o.is_active, false) and case
+  select coalesce(o.is_active, false) and (a.role = 'Admin' or app.perm(a, p_kind, o.region_id)) and case
     when a.role = 'Admin' then true
-    when p_kind = 'RESIGN' and p_target in ('BM', 'AM', 'RM') then (a.role = 'HRA' and app.can_view(a, o)) or app.matches(a, 'HO_RESIGN', null)
+    when a.role = 'HO' then p_kind <> 'HIRE' or app.matches(a, 'HO_HIRING', null)
+    when p_kind = 'RESIGN' and p_target in ('BM', 'AM', 'RM') then a.role = 'HRA' and app.can_view(a, o)
     when a.role = 'HRA' then app.can_view(a, o)
     when a.role = 'BM' then o.type = 'Branch' and o.id = a.office_id
     when a.role = 'AM' then o.type = 'Area Office' and o.area_id = a.area_id
@@ -915,8 +1014,8 @@ create function app.can_start(a app.actor, o app.offices, p_kind text, p_target 
     else false end $$;
 create function app.start_rule(p_kind text) returns text language sql immutable as $$
   select case p_kind
-    when 'RESIGN_MGR' then 'A Branch, Area or Regional Manager''s resignation is started by HR&Admin, the Resign admin or HO HRM.'
-    else 'This is started by the Branch Manager (Area / Regional Manager for Area / Region Office staff), HR&Admin of the Region or HO HRM.' end $$;
+    when 'RESIGN_MGR' then 'A Branch, Area or Regional Manager''s resignation is started by HR&Admin, an HO User or HO HRM.'
+    else 'You cannot start this here: it is switched off for you, or it belongs to another office. HR&Admin of the Region, an HO User or HO HRM can do it.' end $$;
 
 /** Steps the starter covers themselves count as approved. */
 create function app.pre_approve(p_steps jsonb, a app.actor) returns jsonb language sql stable as $$
@@ -993,6 +1092,7 @@ begin
   if o.id is null then perform app.fail('Office not found.'); end if;
   if not o.is_active then perform app.fail('This office is deactivated.'); end if;
   if a.role not in ('Admin', 'HO', 'RM', 'AM', 'BM', 'HRA') or not app.can_view(a, o) then perform app.fail('You cannot act on this office.'); end if;
+  if not app.perm(a, 'REMOVE', o.region_id) then perform app.fail('Delete is switched off for you. Ask HR&Admin or HO HRM.'); end if;
   return o;
 end $$;
 
@@ -1167,7 +1267,12 @@ declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.o
 begin
   if coalesce(p_input->>'toOfficeId', '') = '' then perform app.fail('Choose the destination office.'); end if;
   if d = '' then perform app.fail('Choose the designation at the new office.'); end if;
-  if coalesce(p_input->>'effectiveDate', '') = '' then perform app.fail('Choose the effective date.'); end if;
+  -- v2.4: the starter gives the application date (and may suggest an effective date); HO HRM sets the effective date when validating
+  if a.role = 'Admin' and coalesce(p_input->>'effectiveDate', '') = '' then perform app.fail('Choose the effective date.'); end if;
+  if a.role <> 'Admin' and coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
+  if coalesce(p_input->>'appliedOn', '') <> '' and (p_input->>'appliedOn')::date > (now() at time zone 'Asia/Dhaka')::date then
+    perform app.fail('The application date cannot be in the future.');
+  end if;
   select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
   if cur.id is null then perform app.fail('Staff record not found.'); end if;
   if cur.status <> 'Active' then perform app.fail('Only active staff can be transferred.'); end if;
@@ -1180,7 +1285,8 @@ begin
   if f.id = t.id then perform app.fail('Choose a different office.'); end if;
   if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
   perform app.check_open(cur.id);
-  p := jsonb_build_object('toDesignation', d, 'fromDesignation', cur.designation, 'effectiveDate', p_input->>'effectiveDate',
+  p := jsonb_build_object('toDesignation', d, 'fromDesignation', cur.designation, 'effectiveDate', nullif(p_input->>'effectiveDate', ''),
+    'appliedOn', nullif(p_input->>'appliedOn', ''),
     'orderRef', app.norm(p_input->>'orderRef'), 'note', btrim(coalesce(p_input->>'note', '')), 'requestedBy', app.actor_label(a));
   r := app.new_request(a, 'TRANSFER', cur, f, t, p, app.chain('TRANSFER', f));
   if a.role = 'Admin' then
@@ -1188,8 +1294,9 @@ begin
     perform app.record_direct(a, r, tr.id::text);
     return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
-  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ', effective ' || app.fmt_date((p->>'effectiveDate')::date) || '.', a);
-  perform app.log(a, 'REQUEST', f, cur, '[]', 'Transfer requested to ' || app.label(t) || ' as ' || d || ', effective ' || app.fmt_date((p->>'effectiveDate')::date) || '.', r.id::text, t);
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ' (applied ' || app.fmt_date((p->>'appliedOn')::date) || ').', a);
+  perform app.log(a, 'REQUEST', f, cur, '[]', 'Transfer requested to ' || app.label(t) || ' as ' || d || ', applied ' || app.fmt_date((p->>'appliedOn')::date)
+    || coalesce(', suggested effective ' || app.fmt_date(nullif(p->>'effectiveDate', '')::date), '') || '.', r.id::text, t);
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
@@ -1200,8 +1307,8 @@ declare a app.actor := app.actor(p_token); st app.staff; o app.offices; r app.re
   rs text := btrim(coalesce(p_input->>'reason', '')); ap date; eff date;
 begin
   if rs = '' then perform app.fail('Write the reason for the resignation.'); end if;
-  if coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
-  ap := (p_input->>'appliedOn')::date;
+  if a.role <> 'Admin' and coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
+  ap := nullif(p_input->>'appliedOn', '')::date;
   if ap > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('The application date cannot be in the future.'); end if;
   select * into st from app.staff where id = (p_input->>'staffRef')::uuid for update;
   if st.id is null then perform app.fail('Staff record not found.'); end if;
@@ -1214,7 +1321,7 @@ begin
     perform app.fail(app.start_rule(case when tr in ('BM', 'AM', 'RM') then 'RESIGN_MGR' else 'RESIGN' end));
   end if;
   perform app.check_open(st.id);
-  p := jsonb_build_object('reason', rs, 'appliedOn', ap);
+  p := jsonb_build_object('reason', rs, 'appliedOn', ap, 'suggestedOn', nullif(p_input->>'suggestedOn', ''));
   r := app.new_request(a, 'RESIGN', st, o, null, p, app.chain('RESIGN', o));
   if a.role = 'Admin' then
     if coalesce(p_input->>'effectiveOn', '') = '' then perform app.fail('Choose the date the person leaves (last working day).'); end if;
@@ -1232,8 +1339,9 @@ end $$;
 
 -- ---- acting on requests --------------------------------------------------------------------------------------------
 /** Carry out a request: HO HRM validated it, or (leave) every step is done. */
-create function app.finish_request(a app.actor, r app.requests, n text, p_effective_on date) returns app.requests language plpgsql as $$
+create function app.finish_request(a app.actor, r app.requests, n text, p_effective_on date, p_new jsonb default null) returns app.requests language plpgsql as $$
 declare o app.offices; t app.offices; cur app.staff; s app.staff; tr app.transfers; lv app.leaves; res text; d app.staff; dofc text; adm boolean := a.role = 'Admin';
+  eff date; nd text; np text; prev app.leaves;
 begin
   select * into o from app.offices where id = r.office_id;
   if r.kind = 'HIRE' then
@@ -1253,21 +1361,42 @@ begin
     if r.kind = 'TRANSFER' then
       select * into t from app.offices where id = r.to_office_id;
       if not t.is_active then perform app.fail('The destination office is deactivated.'); end if;
+      eff := coalesce(p_effective_on, nullif(r.payload->>'effectiveDate', '')::date);
+      if eff is null then perform app.fail('Choose the effective date of the transfer.'); end if;
+      if eff < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The effective date cannot be before the application date.'); end if;
+      update app.requests set payload = payload || jsonb_build_object('effectiveDate', eff) where id = r.id returning * into r;
       tr := app.do_transfer(a, cur, o, t, r.payload);
       res := tr.id::text;
     elsif r.kind = 'RESIGN' then
       if p_effective_on is null then perform app.fail('Choose the date the person leaves (last working day).'); end if;
-      if p_effective_on < (r.payload->>'appliedOn')::date then perform app.fail('The leaving date cannot be before the application date.'); end if;
+      if p_effective_on < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The leaving date cannot be before the application date.'); end if;
       update app.requests set payload = payload || jsonb_build_object('effectiveOn', p_effective_on) where id = r.id;
       cur := app.do_remove(a, cur, 'Resigned', r.payload->>'reason', p_effective_on);
       res := cur.id::text;
     elsif r.kind = 'LEAVE' then
       perform app.check_leave(cur, r.payload, nullif(r.payload->>'id', '')::uuid, r.id);
+      select * into prev from app.leaves where id = nullif(r.payload->>'id', '')::uuid;
+      if prev.id is not null then
+        update app.requests set payload = payload || jsonb_build_object('prev', app.leave_snapshot(prev)) where id = r.id returning * into r;
+      end if;
       lv := app.do_leave(a, cur, o, r.payload, false);
       res := lv.id::text;
     elsif r.kind = 'CONFIRM' then
       if cur.employment <> 'Probation' then perform app.fail(r.name || ' is already permanent.'); end if;
-      update app.staff set employment = 'Permanent', confirmed_on = (now() at time zone 'Asia/Dhaka')::date, updated_at = now(), updated_by = app.actor_label(a)
+      -- a trainee gets their new designation (and PME / PMF where it applies) when HO HRM confirms
+      nd := cur.designation; np := cur.program;
+      if cur.designation = 'Trainee' and adm then
+        nd := coalesce(nullif(p_new->>'designation', ''), '');
+        np := coalesce(p_new->>'program', '');
+        if nd = '' or nd = 'Trainee' then perform app.fail('Choose the designation ' || cur.name || ' gets on confirmation.'); end if;
+        if not app.allowed_designation(o, nd) then perform app.fail('"' || nd || '" is not on the ' || o.type || ' designation list.'); end if;
+        if np not in ('', 'PME', 'PMF') then np := ''; end if;
+        if np = '' and app.needs_program(nd) then perform app.fail('Choose PME or PMF for a ' || nd || '.'); end if;
+        if not app.needs_program(nd) then np := ''; end if;
+        update app.requests set payload = payload || jsonb_build_object('newDesignation', nd, 'newProgram', np, 'oldDesignation', cur.designation) where id = r.id returning * into r;
+      end if;
+      update app.staff set employment = 'Permanent', confirmed_on = (now() at time zone 'Asia/Dhaka')::date, designation = nd, program = np,
+        updated_at = now(), updated_by = app.actor_label(a)
         where id = cur.id returning * into cur;
       perform app.stamp(o.id, a);
       perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Probation', 'to', 'Permanent')),
@@ -1293,7 +1422,7 @@ end $$;
     still waiting or rejected). A rejection waits for HO HRM's final call — except a confirmation, where either "no" ends it
     (the person simply stays on probation). Leave has no HO HRM step: HR&Admin's approval carries it out. */
 create function public.api_request_act(p_token text, p_id uuid, p_approve boolean, p_note text default '',
-                                       p_effective_on date default null, p_force boolean default false) returns void
+                                       p_effective_on date default null, p_force boolean default false, p_new jsonb default null) returns void
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); r app.requests; n text := btrim(coalesce(p_note, '')); hit int; o app.offices; word text;
 begin
@@ -1346,7 +1475,7 @@ begin
     perform app.log(a, 'REQUEST', o, null, '[]', 'Rejected: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
     return;
   end if;
-  perform app.finish_request(a, r, n, p_effective_on);
+  perform app.finish_request(a, r, n, p_effective_on, p_new);
 end $$;
 
 /** Cancel a waiting request: HO HRM always; the person who started it only while nobody else has acted on it. */
@@ -1383,8 +1512,15 @@ begin
   if r.kind = 'TRANSFER' then
     perform app.undo_transfer(a, r.result_ref::uuid);
   elsif r.kind = 'LEAVE' then
-    if nullif(r.payload->>'id', '') is not null then perform app.fail('This changed an existing leave. Change it again on the Leave page instead.'); end if;
-    perform public.api_close_leave(p_token, r.result_ref::uuid, null);
+    if r.payload ? 'prev' then
+      -- a change to an existing leave: put the old dates and details back
+      update app.leaves set date_from = (r.payload->'prev'->>'from')::date, date_to = (r.payload->'prev'->>'to')::date,
+        type = r.payload->'prev'->>'type', category = r.payload->'prev'->>'category', note = coalesce(r.payload->'prev'->>'note', ''),
+        cancelled = coalesce((r.payload->'prev'->>'cancelled')::boolean, false), updated_at = now(), updated_by = app.actor_label(a)
+      where id = r.result_ref::uuid;
+    else
+      perform public.api_close_leave(p_token, r.result_ref::uuid, null);
+    end if;
   else
     select * into cur from app.staff where id = r.result_ref::uuid for update;
     if cur.id is null then perform app.fail('Staff record not found.'); end if;
@@ -1393,7 +1529,10 @@ begin
       if cur.status <> 'Active' then perform app.fail(cur.name || ' is no longer active; nothing to undo.'); end if;
       cur := app.do_remove(a, cur, 'Added by mistake', 'New hire undone by HO HRM', (now() at time zone 'Asia/Dhaka')::date);
     elsif r.kind = 'CONFIRM' then
-      update app.staff set employment = 'Probation', confirmed_on = null, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+      update app.staff set employment = 'Probation', confirmed_on = null,
+        designation = coalesce(nullif(r.payload->>'oldDesignation', ''), designation),
+        program = case when r.payload ? 'oldDesignation' then '' else program end,
+        updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
       perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Permanent', 'to', 'Probation')),
         'Confirmation undone by HO HRM. Back on probation.', r.id::text);
     else
@@ -1417,6 +1556,69 @@ begin
   select * into r from app.requests where kind = 'TRANSFER' and result_ref = p_id::text and status = 'Approved' limit 1;
   if r.id is not null then perform public.api_request_undo(p_token, r.id); return; end if;
   perform app.undo_transfer(a, p_id);
+end $$;
+
+-- ---- feature switches (HO HRM) ----------------------------------------------------------------------------------------
+/** Set a switch. p_region '' = every Region; for a Region, p_enabled null removes its own setting (back to the all-Regions one). */
+create function public.api_perm_set(p_token text, p_feature text, p_role text, p_region text, p_enabled boolean) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); reg text := coalesce(p_region, '');
+begin
+  if p_feature not in ('LEAVE', 'TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'EDIT', 'REMARKS', 'REVIEW', 'FORM') then perform app.fail('Unknown feature.'); end if;
+  if p_role not in ('BM', 'AM', 'RM', 'HRA', 'HO') then perform app.fail('Unknown user type.'); end if;
+  if p_enabled is null then
+    if reg = '' then perform app.fail('Choose on or off.'); end if;
+    delete from app.perms where feature = p_feature and role = p_role and region_id = reg;
+  else
+    insert into app.perms (feature, role, region_id, enabled, updated_by) values (p_feature, p_role, reg, p_enabled, app.actor_label(a))
+      on conflict (feature, role, region_id) do update set enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = now();
+  end if;
+  perform app.log(a, 'SETTINGS', null, null, '[]', app.feature_name(p_feature) || ' for ' || app.role_label(p_role)
+    || case when reg = '' then ' (all Regions)' else ' (' || coalesce((select name from app.regions where id = reg), reg) || ')' end || ': '
+    || case when p_enabled is null then 'back to the all-Regions setting' when p_enabled then 'on' else 'off' end);
+end $$;
+
+-- ---- office comment box (v2.4) ---------------------------------------------------------------------------------------
+/** Who may write: HO HRM, the office's head (BM / AM / RM) and HR&Admin of the Region. */
+create function app.can_comment(a app.actor, o app.offices) returns boolean language sql stable as $$
+  select a.role = 'Admin' or app.matches(a, app.head_role(o), app.scope_of(app.head_role(o), o)) or app.matches(a, 'HRA', o.region_id) $$;
+
+create function public.api_comment_save(p_token text, p_office_id text, p_body text, p_id uuid default null) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); o app.offices; c app.office_comments; b text := btrim(coalesce(p_body, ''));
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if b = '' then perform app.fail('Write something first.'); end if;
+  if length(b) > 2000 then perform app.fail('Keep it under 2,000 characters.'); end if;
+  if p_id is null then
+    if not app.can_comment(a, o) then perform app.fail('Only the office manager, HR&Admin of the Region and HO HRM can write here.'); end if;
+    insert into app.office_comments (office_id, body, author_user, author_label, author_role)
+      values (o.id, b, a.user_id, a.full_name, app.role_label(a.role));
+  else
+    select * into c from app.office_comments where id = p_id and office_id = o.id and not deleted;
+    if c.id is null then perform app.fail('Comment not found.'); end if;
+    if c.author_user <> a.user_id then perform app.fail('You can only change your own comments.'); end if;
+    update app.office_comments set body = b, edited_at = now() where id = c.id;
+  end if;
+  insert into app.comment_seen (user_id, office_id) values (a.user_id, o.id) on conflict (user_id, office_id) do update set seen_at = now();
+end $$;
+
+create function public.api_comment_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); c app.office_comments;
+begin
+  select * into c from app.office_comments where id = p_id and not deleted;
+  if c.id is null then perform app.fail('Comment not found.'); end if;
+  if c.author_user <> a.user_id then perform app.fail('You can only delete your own comments.'); end if;
+  update app.office_comments set deleted = true, edited_at = now() where id = c.id;
+end $$;
+
+create function public.api_comment_seen(p_token text, p_office_id text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token);
+begin
+  insert into app.comment_seen (user_id, office_id) values (a.user_id, p_office_id) on conflict (user_id, office_id) do update set seen_at = now();
 end $$;
 
 -- ---- notifications ---------------------------------------------------------------------------------------------------
@@ -1511,7 +1713,8 @@ begin
   if p_kind = 'BLANK' then
     if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null)) then perform app.fail('Only the Confirmation admin sends the blank form.'); end if;
   elsif p_kind = 'FILLED' then
-    if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null) or app.matches(a, app.head_role(o), app.scope_of(app.head_role(o), o))) then
+    if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null) or app.matches(a, 'HRA', o.region_id)
+        or (app.matches(a, app.head_role(o), app.scope_of(app.head_role(o), o)) and app.perm(a, 'FORM', o.region_id))) then
       perform app.fail('The filled form is sent back by the ' || case app.head_role(o) when 'BM' then 'Branch Manager' when 'AM' then 'Area Manager' else 'Regional Manager' end || '.');
     end if;
   else perform app.fail('Unknown file type.'); end if;
@@ -1828,6 +2031,7 @@ begin
     -- "where true": Supabase refuses a DELETE with no WHERE clause (safeupdate)
     delete from app.leaves where true; delete from app.transfers where true;
     delete from app.requests where true; delete from app.notices where true; delete from app.notice_reads where true; delete from app.files where true;
+    delete from app.office_comments where true; delete from app.comment_seen where true;
     delete from app.users where staff_ref is not null;
     delete from app.staff where true; delete from app.offices where true; delete from app.areas where true; delete from app.regions where true;
   end if;
@@ -1886,6 +2090,8 @@ begin
     'leaves', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.leaves x),
     'requests', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.requests x),
     'files', (select coalesce(jsonb_agg(to_jsonb(x) - 'data'), '[]') from app.files x),
+    'perms', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.perms x),
+    'officeComments', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.office_comments x),
     'activity', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.activity x),
     'meta', (select coalesce(jsonb_agg(to_jsonb(x)), '[]') from app.meta x where x.key <> 'pwkey'));
 end $$;
@@ -1914,9 +2120,12 @@ end $$;
 
 -- ---------------------------------------------------------------------------------------- starting data
 insert into app.meta values ('version', '0');
-insert into app.meta values ('designations', '[{"name":"Assistant Director & Regional Manager","level":"Region","order":0,"retired":false,"abbr":"rm"},{"name":"Assistant Director (Recovery)","level":"Region","order":1,"retired":false,"abbr":"adr"},{"name":"Senior Manager (Finance & Accounts)","level":"Region","order":2,"retired":false,"abbr":"smfa"},{"name":"Manager (Finance & Accounts)","level":"Region","order":3,"retired":false,"abbr":"mfa"},{"name":"Senior Manager (HR&Admin)","level":"Region","order":4,"retired":false,"abbr":"smhra"},{"name":"Manager (HR&Admin)","level":"Region","order":5,"retired":false,"abbr":"mhra"},{"name":"Assistant Manager (HR&Admin)","level":"Region","order":6,"retired":false,"abbr":"amhra"},{"name":"Senior Manager (Audit)","level":"Region","order":7,"retired":false,"abbr":"smaudit"},{"name":"Manager (Audit)","level":"Region","order":8,"retired":false,"abbr":"maudit"},{"name":"Senior Manager (Monitoring)","level":"Region","order":9,"retired":false,"abbr":"smmon"},{"name":"Manager (Monitoring) (BSRM)","level":"Region","order":10,"retired":false,"abbr":"bsrm"},{"name":"Manager (Legal)","level":"Region","order":11,"retired":false,"abbr":"legal"},{"name":"Branch Manager","level":"Region","order":12,"retired":false,"abbr":"bm"},{"name":"Driver","level":"Region","order":13,"retired":false,"abbr":"driver"},{"name":"Speed boat Driver","level":"Region","order":14,"retired":false,"abbr":"driver"},{"name":"Office Assistant","level":"Region","order":15,"retired":false,"abbr":"oa"},{"name":"Security Guard","level":"Region","order":16,"retired":false,"abbr":"sg"},{"name":"Senior Manager & Area Manager","level":"Area","order":0,"retired":false,"abbr":"am"},{"name":"Office Assistant","level":"Area","order":1,"retired":false,"abbr":"oa"},{"name":"Branch Manager","level":"Branch","order":0,"retired":false,"abbr":"bm"},{"name":"Assistant Branch Manager (Accounts)","level":"Branch","order":1,"retired":false,"abbr":"abma"},{"name":"Assistant Branch Manager (Acc) Inc. CM-1","level":"Branch","order":2,"retired":false,"abbr":"abma"},{"name":"Assistant Branch Manager (Loan)","level":"Branch","order":3,"retired":false,"abbr":"abml"},{"name":"Assistant Branch Manager (Loan) (Recovery)","level":"Branch","order":4,"retired":false,"abbr":"abml"},{"name":"Community Manager-1","level":"Branch","order":5,"retired":false,"abbr":"cm"},{"name":"Community Manager-1 (Recovery)","level":"Branch","order":6,"retired":false,"abbr":"cm"},{"name":"Community Manager-2","level":"Branch","order":7,"retired":false,"abbr":"cm"},{"name":"Community Manager-2 (Recovery)","level":"Branch","order":8,"retired":false,"abbr":"cm"},{"name":"Recovery Officer (BM)","level":"Branch","order":9,"retired":false,"abbr":"ro"},{"name":"Technical Assistant-2","level":"Branch","order":10,"retired":false,"abbr":"ta"},{"name":"Office Assistant","level":"Branch","order":11,"retired":false,"abbr":"oa"}]'::jsonb);
+insert into app.meta values ('designations', '[{"name":"Assistant Director & Regional Manager","level":"Region","order":0,"retired":false,"abbr":"rm","needsProgram":true},{"name":"Assistant Director (Recovery)","level":"Region","order":1,"retired":false,"abbr":"adr","needsProgram":true},{"name":"Senior Manager (Finance & Accounts)","level":"Region","order":2,"retired":false,"abbr":"smfa","needsProgram":false},{"name":"Manager (Finance & Accounts)","level":"Region","order":3,"retired":false,"abbr":"mfa","needsProgram":false},{"name":"Senior Manager (HR&Admin)","level":"Region","order":4,"retired":false,"abbr":"smhra","needsProgram":false},{"name":"Manager (HR&Admin)","level":"Region","order":5,"retired":false,"abbr":"mhra","needsProgram":false},{"name":"Assistant Manager (HR&Admin)","level":"Region","order":6,"retired":false,"abbr":"amhra","needsProgram":false},{"name":"Senior Manager (Audit)","level":"Region","order":7,"retired":false,"abbr":"smaudit","needsProgram":false},{"name":"Manager (Audit)","level":"Region","order":8,"retired":false,"abbr":"maudit","needsProgram":false},{"name":"Senior Manager (Monitoring)","level":"Region","order":9,"retired":false,"abbr":"smmon","needsProgram":false},{"name":"Manager (Monitoring) (BSRM)","level":"Region","order":10,"retired":false,"abbr":"bsrm","needsProgram":false},{"name":"Manager (Legal)","level":"Region","order":11,"retired":false,"abbr":"legal","needsProgram":false},{"name":"Branch Manager","level":"Region","order":12,"retired":false,"abbr":"bm","needsProgram":true},{"name":"Driver","level":"Region","order":13,"retired":false,"abbr":"driver","needsProgram":false},{"name":"Speed boat Driver","level":"Region","order":14,"retired":false,"abbr":"driver","needsProgram":false},{"name":"Office Assistant","level":"Region","order":15,"retired":false,"abbr":"oa","needsProgram":false},{"name":"Security Guard","level":"Region","order":16,"retired":false,"abbr":"sg","needsProgram":false},{"name":"Trainee","level":"Region","order":17,"retired":false,"abbr":"trainee","needsProgram":false},{"name":"Senior Manager & Area Manager","level":"Area","order":0,"retired":false,"abbr":"am","needsProgram":true},{"name":"Office Assistant","level":"Area","order":1,"retired":false,"abbr":"oa","needsProgram":false},{"name":"Trainee","level":"Area","order":2,"retired":false,"abbr":"trainee","needsProgram":false},{"name":"Branch Manager","level":"Branch","order":0,"retired":false,"abbr":"bm","needsProgram":true},{"name":"Assistant Branch Manager (Accounts)","level":"Branch","order":1,"retired":false,"abbr":"abma","needsProgram":false},{"name":"Assistant Branch Manager (Acc) Inc. CM-1","level":"Branch","order":2,"retired":false,"abbr":"abma","needsProgram":false},{"name":"Assistant Branch Manager (Loan)","level":"Branch","order":3,"retired":false,"abbr":"abml","needsProgram":true},{"name":"Assistant Branch Manager (Loan) (Recovery)","level":"Branch","order":4,"retired":false,"abbr":"abml","needsProgram":true},{"name":"Community Manager-1","level":"Branch","order":5,"retired":false,"abbr":"cm","needsProgram":true},{"name":"Community Manager-1 (Recovery)","level":"Branch","order":6,"retired":false,"abbr":"cm","needsProgram":true},{"name":"Community Manager-2","level":"Branch","order":7,"retired":false,"abbr":"cm","needsProgram":true},{"name":"Community Manager-2 (Recovery)","level":"Branch","order":8,"retired":false,"abbr":"cm","needsProgram":true},{"name":"Recovery Officer (BM)","level":"Branch","order":9,"retired":false,"abbr":"ro","needsProgram":true},{"name":"Technical Assistant-2","level":"Branch","order":10,"retired":false,"abbr":"ta","needsProgram":false},{"name":"Office Assistant","level":"Branch","order":11,"retired":false,"abbr":"oa","needsProgram":false},{"name":"Trainee","level":"Branch","order":12,"retired":false,"abbr":"trainee","needsProgram":false}]'::jsonb);
 insert into app.meta values ('settings', '{"staleDays":30,"forcePasswordChange":false}'::jsonb);
 insert into app.meta values ('pwkey', to_jsonb(encode(extensions.gen_random_bytes(24), 'hex'))) on conflict (key) do nothing;
+insert into app.perms (feature, role, region_id, enabled, updated_by)
+select f, r, '', false, 'Setup' from unnest(array['LEAVE', 'TRANSFER', 'RESIGN', 'HIRE', 'REMOVE']) f, unnest(array['BM', 'AM', 'RM']) r
+where not exists (select 1 from app.perms);
 -- HO Admin login. The app makes you choose a new password at the first sign-in.
 insert into app.users (id, username, password_hash, full_name, role, must_change, pw_copy)
 values ('u-admin', 'admin', app.hash('Admin@2026'), 'Fardeen Ahmed', 'Admin', true, app.pw_seal('Admin@2026'));

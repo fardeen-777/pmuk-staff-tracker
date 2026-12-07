@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
-import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
+import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
+import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { PersonTimeline } from '../components/OfficeExtras';
 import { GLOBAL_ORDER } from '../data/designations';
 import { REMOVE_REASONS, type Staff, type StaffRequest } from '../data/types';
 import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
@@ -14,9 +16,13 @@ export function LeaversPage() {
   const { model, nav } = useApp();
   const act = useAction();
   const admin = model.me.role === 'Admin';
-  const blank = { reason: 'Resigned', from: '', to: '', regionId: '', areaId: '', designation: '', q: '' };
+  const blank = { reason: '', from: '', to: '', regionId: '', areaId: '', designation: '', q: '' };
   const [f, setF] = useState(blank);
   const [undoing, setUndoing] = useState<string | null>(null);
+  const [tab, setTab] = useState<'resign' | 'removed'>('resign');
+  const [status, setStatus] = useState<RecStatus>('Done');
+  const [timeline, setTimeline] = useState<string | null>(null);
+  const kind = tab === 'resign' ? 'RESIGN' as const : 'REMOVE' as const;
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
   const gone = useMemo(() => model.staff.filter((s) => s.status === 'Removed'), [model.staff]);
@@ -40,7 +46,8 @@ export function LeaversPage() {
     const q = f.q.trim().toLowerCase();
     return gone.filter((s) => {
       const o = officeOf(s);
-      if (f.reason && s.removedReason !== f.reason) return false;
+      if (tab === 'resign' ? s.removedReason !== 'Resigned' : s.removedReason === 'Resigned') return false;
+      if (tab === 'removed' && f.reason && s.removedReason !== f.reason) return false;
       if (f.from && (s.removedOn ?? '') < f.from) return false;
       if (f.to && (s.removedOn ?? '') > f.to) return false;
       if (f.regionId && o?.regionId !== f.regionId) return false;
@@ -50,11 +57,16 @@ export function LeaversPage() {
       return true;
     }).sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? '') || a.name.localeCompare(z.name));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gone, f, model.allOfficeById]);
+  }, [gone, f, tab, model.allOfficeById]);
+  const reqRows = status === 'Done' ? [] : requestsWith(model.requests, [kind], status).filter((r) => {
+    const q = f.q.trim().toLowerCase();
+    return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
+  });
 
   const monthStart = firstOfMonthYmd();
   const resigned = gone.filter((s) => s.removedReason === 'Resigned');
-  const reasons = REASONS.filter((r) => r === 'Resigned' || gone.some((s) => s.removedReason === r));
+  const reasons = REASONS.filter((r) => r !== 'Resigned' && gone.some((s) => s.removedReason === r));
+  const counts = { ...countRequests(model.requests, [kind]), Done: gone.filter((s) => (tab === 'resign') === (s.removedReason === 'Resigned')).length };
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
   const designations = [...new Set(gone.map((s) => s.designation))].sort((a, z) => {
     const i = GLOBAL_ORDER.indexOf(a), j = GLOBAL_ORDER.indexOf(z);
@@ -83,15 +95,15 @@ export function LeaversPage() {
       <PageHead
         title="Resignations"
         sub={admin
-          ? 'Everyone who left. Starts on resignations; switch the reason to see removals. Undo puts the person back on the roster where they were.'
-          : 'Everyone who left the offices you look after. Starts on resignations; switch the reason to see removals.'}
+          ? 'Resignations and removals: done, waiting, rejected, cancelled and undone. Undo puts the person back on the roster where they were.'
+          : 'Everyone who resigned or was removed from the offices you look after, with requests still waiting.'}
         actions={<button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>}
       />
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Stat label="Resigned" value={resigned.length} onClick={() => setF(blank)} />
-        <Stat label="Resigned this month" value={resigned.filter((s) => (s.removedOn ?? '') >= monthStart).length} onClick={() => setF({ ...blank, from: monthStart })} />
-        <Stat label="Removed (other reasons)" value={gone.length - resigned.length} onClick={() => setF({ ...blank, reason: '' })} sub="Terminated, retired, mistakes…" />
-        <Stat label="Everyone who left" value={gone.length} onClick={() => setF({ ...blank, reason: '' })} />
+        <Stat label="Resigned" value={resigned.length} onClick={() => { setF(blank); setTab('resign'); setStatus('Done'); }} />
+        <Stat label="Resigned this month" value={resigned.filter((s) => (s.removedOn ?? '') >= monthStart).length} onClick={() => { setF({ ...blank, from: monthStart }); setTab('resign'); setStatus('Done'); }} />
+        <Stat label="Removed (other reasons)" value={gone.length - resigned.length} onClick={() => { setF(blank); setTab('removed'); setStatus('Done'); }} sub="Terminated, retired, mistakes…" />
+        <Stat label="Resignations waiting" value={requestsWith(model.requests, ['RESIGN'], 'Waiting').length} onClick={() => { setTab('resign'); setStatus('Waiting'); }} />
       </div>
 
       <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 lg:grid-cols-6">
@@ -99,13 +111,15 @@ export function LeaversPage() {
           <label className="label" htmlFor="lv-q">Staff ID or name</label>
           <input id="lv-q" className="input" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         </div>
-        <div>
-          <label className="label" htmlFor="lv-reason">Reason</label>
-          <select id="lv-reason" className="input" value={f.reason} onChange={(e) => set({ reason: e.target.value })}>
-            <option value="">All reasons</option>
-            {reasons.map((r) => <option key={r}>{r}</option>)}
-          </select>
-        </div>
+        {tab === 'removed' && (
+          <div>
+            <label className="label" htmlFor="lv-reason">Reason</label>
+            <select id="lv-reason" className="input" value={f.reason} onChange={(e) => set({ reason: e.target.value })}>
+              <option value="">All reasons</option>
+              {reasons.map((r) => <option key={r}>{r}</option>)}
+            </select>
+          </div>
+        )}
         <div>
           <label className="label" htmlFor="lv-from">Left from</label>
           <input id="lv-from" type="date" className="input" value={f.from} onChange={(e) => set({ from: e.target.value })} />
@@ -144,20 +158,35 @@ export function LeaversPage() {
         </div>
       </div>
 
-      <div className="mb-2 text-sm text-muted">{rows.length} {f.reason === 'Resigned' ? 'resignation' : 'leaver'}{rows.length === 1 ? '' : 's'}</div>
+      <Tabs value={tab} onChange={(v) => { setTab(v); setF((x) => ({ ...x, reason: '' })); }} items={[
+        { value: 'resign', label: <>Resignations <span className="num text-muted">({resigned.length})</span></> },
+        { value: 'removed', label: <>Removed <span className="num text-muted">({gone.length - resigned.length})</span></> },
+      ]} />
+      <StatusFilter value={status} onChange={setStatus} counts={counts} />
+      {status !== 'Done' ? (
+        <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} ${tab === 'resign' ? 'resignations' : 'removals'}.`} />
+      ) : <>
+      <div className="mb-2 text-sm text-muted">{rows.length} {tab === 'resign' ? 'resignation' : 'removal'}{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr><th>Left on</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Reason</th><th>Started by</th><th>Validated by</th>{admin && <th />}</tr>
+            <tr>{admin && <th className="w-px" />}<th>Left on</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Reason</th><th>Started by</th><th>Validated by</th></tr>
           </thead>
           <tbody>
             {rows.map((s) => {
               const o = officeOf(s), r = reqOf.get(s.id);
               return (
                 <tr key={s.id}>
+                  {admin && (
+                    <td className="whitespace-nowrap">
+                      {undoing === s.id
+                        ? <><button className="btn btn-sm btn-danger" onClick={() => bringBack(s)}>Bring back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
+                        : <button className="btn btn-sm" onClick={() => setUndoing(s.id)} aria-label={`Undo for ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+                    </td>
+                  )}
                   <td className="whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
                   <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
-                  <td className="min-w-[9rem]"><span className="font-medium">{s.name}</span><div><ProgramChip p={s.program} /></div></td>
+                  <td className="min-w-[9rem]"><button className="link text-left font-medium" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button><div><ProgramChip p={s.program} /></div></td>
                   <td className="min-w-[10rem]">{s.designation}</td>
                   <td className="min-w-[10rem]">
                     {o && model.officeById.has(o.id) ? <button className="link text-left" onClick={() => nav({ page: 'office', id: o.id })}>{o.name}</button> : (o?.name ?? '')}
@@ -169,13 +198,6 @@ export function LeaversPage() {
                   </td>
                   <td className="whitespace-nowrap text-muted">{r ? <>{r.createdBy}<div className="text-xs">{fmtDateTime(r.createdAt)}</div></> : '—'}</td>
                   <td className="whitespace-nowrap text-muted">{s.removedBy ?? '—'}</td>
-                  {admin && (
-                    <td className="whitespace-nowrap text-right">
-                      {undoing === s.id
-                        ? <><button className="btn btn-sm btn-danger" onClick={() => bringBack(s)}>Bring back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
-                        : <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(s.id)} aria-label={`Undo for ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
-                    </td>
-                  )}
                 </tr>
               );
             })}
@@ -183,6 +205,8 @@ export function LeaversPage() {
           </tbody>
         </table>
       </div>
+      </>}
+      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
     </>
   );
 }

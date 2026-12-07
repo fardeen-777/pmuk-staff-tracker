@@ -4,7 +4,7 @@ import { useAction, useApp, type AdminTab } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, Tabs } from '../components/ui';
 import { HO_ROLE_LABEL, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
 import { OfficeSelect } from '../components/StaffDialogs';
-import { guessAbbr } from '../data/designations';
+import { guessAbbr, isTrainee, needsProgram, NEEDS_PROGRAM } from '../data/designations';
 import { roleForStaff } from '../data/scope';
 import { buildImportPlan, readWorkbook, type ImportPlan } from '../data/importer';
 import { countsByOffice, sortOffices } from '../lib/stats';
@@ -454,7 +454,7 @@ function DesignationsTab() {
             <section key={lvl} className="panel min-w-0">
               <div className="border-b border-line px-3 py-2">
                 <h2 className="font-display font-semibold">{lvl === 'Region' ? 'Region Office' : lvl === 'Area' ? 'Area Office' : 'Branch'}</h2>
-                <p className="text-xs text-muted">Seniority order, top to bottom. Retired names stay on existing staff but leave the dropdown. The code is the first part of the default password (code@ddmmyy).</p>
+                <p className="text-xs text-muted">Seniority order, top to bottom. Retired names stay on existing staff but leave the dropdown. The code is the first part of the default password (code@ddmmyy). Tick <strong>PME/PMF</strong> where the designation must carry a tag.</p>
               </div>
               <ul className="divide-y divide-line">
                 {l.map((d, i) => (
@@ -467,6 +467,11 @@ function DesignationsTab() {
                       <div className={cls(d.retired && 'line-through')}>{d.name}</div>
                       <div className="num text-xs text-muted">{used.get(lvl + '|' + d.name) ?? 0} active staff · login: {ROLE_LABEL[roleForStaff(d.name, lvl === 'Region' ? 'Region Office' : lvl === 'Area' ? 'Area Office' : 'Branch')]}{d.retired && ' · retired'}</div>
                     </div>
+                    <label className={cls('flex shrink-0 items-center gap-1 text-[11px] font-medium', isTrainee(d.name) && 'opacity-40')} title="Needs a PME / PMF tag">
+                      <input type="checkbox" className="h-3.5 w-3.5" disabled={isTrainee(d.name)} checked={needsProgram(d.name, model.designations)}
+                        onChange={(e) => { const v = e.target.checked; act(() => store.saveDesignations(model.designations.map((x) => (x.name === d.name ? { ...x, needsProgram: v } : x))), `${d.name}: ${v ? 'needs' : 'no'} PME / PMF tag.`); }} aria-label={`${d.name} needs PME / PMF`} />
+                      PME/PMF
+                    </label>
                     <input
                       key={d.abbr}
                       id={`abbr-${lvl}-${i}`}
@@ -489,7 +494,7 @@ function DesignationsTab() {
                   e.preventDefault();
                   const n = newName[lvl].trim();
                   if (!n) return;
-                  if (await commit(lvl, [...l, { name: n, level: lvl, order: l.length, retired: false, abbr: guessAbbr(n) }])) setNewName((x) => ({ ...x, [lvl]: '' }));
+                  if (await commit(lvl, [...l, { name: n, level: lvl, order: l.length, retired: false, abbr: guessAbbr(n), needsProgram: NEEDS_PROGRAM.has(n) }])) setNewName((x) => ({ ...x, [lvl]: '' }));
                 }}
               >
                 <input id={`new-desig-${lvl}`} className="input" placeholder="New designation" value={newName[lvl]} onChange={(e) => setNewName((x) => ({ ...x, [lvl]: e.target.value }))} />
@@ -634,12 +639,12 @@ function DataTab() {
               <span>Source: <strong>{plan.sourceKind}</strong> ({plan.files.length} file{plan.files.length === 1 ? '' : 's'})</span>
               <span className="num"><strong>{plan.staff.length.toLocaleString('en-US')}</strong> staff</span>
               <span className="num"><strong>{plan.offices.length}</strong> offices ({plan.officeTypeCounts['Region Office']} Region Offices, {plan.officeTypeCounts['Area Office']} Area Offices, {plan.officeTypeCounts.Branch} Branches)</span>
-              <span className="num">PME <strong className="text-pme">{sum('pme').toLocaleString('en-US')}</strong> · PMF <strong className="text-pmf">{sum('pmf').toLocaleString('en-US')}</strong> · Common <strong className="text-common">{sum('common').toLocaleString('en-US')}</strong>{sum('noProgram') ? <> · no program <strong className="text-danger">{sum('noProgram')}</strong></> : null}</span>
+              <span className="num">PME <strong className="text-pme">{sum('pme').toLocaleString('en-US')}</strong> · PMF <strong className="text-pmf">{sum('pmf').toLocaleString('en-US')}</strong> · no tag <strong>{sum('common').toLocaleString('en-US')}</strong>{sum('noProgram') ? <> · no program <strong className="text-danger">{sum('noProgram')}</strong></> : null}</span>
             </div>
 
             <div className="panel tbl-wrap max-h-80">
               <table className="tbl">
-                <thead><tr><th>Region</th><th className="text-right">Offices</th><th className="text-right">Staff</th><th className="text-right">PME</th><th className="text-right">PMF</th><th className="text-right">Common</th><th className="text-right">No program</th></tr></thead>
+                <thead><tr><th>Region</th><th className="text-right">Offices</th><th className="text-right">Staff</th><th className="text-right">PME</th><th className="text-right">PMF</th><th className="text-right">No tag</th><th className="text-right">Missing tag</th></tr></thead>
                 <tbody>
                   {plan.perRegion.map((r) => (
                     <tr key={r.region}>

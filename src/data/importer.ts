@@ -64,7 +64,7 @@ function asProgram(v: unknown): Program | '' {
   const s = normText(v).toUpperCase();
   if (s === 'PME') return 'PME';
   if (s === 'PMF') return 'PMF';
-  if (s === 'COMMON') return 'Common';
+  if (s === 'COMMON') return ''; // v2.4: no "Common" tag
   return '';
 }
 
@@ -318,7 +318,7 @@ export function buildImportPlan(inputs: WorkbookInput[], designations: Designati
         region: r.name, offices: offs.length, staff: st.length,
         pme: st.filter((s) => s.program === 'PME').length,
         pmf: st.filter((s) => s.program === 'PMF').length,
-        common: st.filter((s) => s.program === 'Common').length,
+        common: st.filter((s) => !s.program).length,
         noProgram: st.filter((s) => !s.program).length,
       };
     });

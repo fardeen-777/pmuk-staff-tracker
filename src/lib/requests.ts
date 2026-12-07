@@ -58,8 +58,8 @@ export function probationRemark(s: Staff): string {
 /** What a waiting request looks like in the roster's remarks. */
 export function requestRemark(r: StaffRequest): string {
   switch (r.kind) {
-    case 'TRANSFER': return `Transfer to ${r.toOfficeName} requested ${fmtDate(r.createdAt)} · ${progress(r)} validations`;
-    case 'RESIGN': return `Resignation applied on ${fmtDate(r.payload.appliedOn)} · ${progress(r)} validations`;
+    case 'TRANSFER': return `Transfer to ${r.toOfficeName} applied ${fmtDate(r.payload.appliedOn || r.createdAt)} · ${progress(r)} validations`;
+    case 'RESIGN': return `${r.payload.appliedOn ? `Resignation applied on ${fmtDate(r.payload.appliedOn)}` : 'Resignation recorded'} · ${progress(r)} validations`;
     case 'REMOVE': return `Removal requested (${r.payload.reason}) · waiting for HO HRM`;
     case 'LEAVE': return `Leave pending: ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)} (${r.payload.category}) · waiting for HR&Admin`;
     case 'CONFIRM': return `Confirmation open · ${progress(r)} validations`;
@@ -70,11 +70,11 @@ export function requestRemark(r: StaffRequest): string {
 /** One line: what the request does. */
 export function requestWhat(r: StaffRequest): string {
   switch (r.kind) {
-    case 'TRANSFER': return `${r.officeName} → ${r.toOfficeName}${r.payload.toDesignation && r.payload.toDesignation !== r.payload.fromDesignation ? ` as ${r.payload.toDesignation}` : ''} · effective ${fmtDate(r.payload.effectiveDate)}`;
-    case 'RESIGN': return `${r.officeName} · applied ${fmtDate(r.payload.appliedOn)}${r.payload.effectiveOn ? ` · leaves ${fmtDate(r.payload.effectiveOn)}` : ''} · ${r.payload.reason ?? ''}`;
+    case 'TRANSFER': return `${r.officeName} → ${r.toOfficeName}${r.payload.toDesignation && r.payload.toDesignation !== r.payload.fromDesignation ? ` as ${r.payload.toDesignation}` : ''} · ${r.status === 'Approved' ? 'effective' : r.payload.effectiveDate ? 'suggested' : 'applied'} ${fmtDate(r.status === 'Approved' || r.payload.effectiveDate ? r.payload.effectiveDate : r.payload.appliedOn)}`;
+    case 'RESIGN': return `${r.officeName}${r.payload.appliedOn ? ` · applied ${fmtDate(r.payload.appliedOn)}` : ''}${r.payload.effectiveOn ? ` · leaves ${fmtDate(r.payload.effectiveOn)}` : r.payload.suggestedOn ? ` · suggested last day ${fmtDate(r.payload.suggestedOn)}` : ''} · ${r.payload.reason ?? ''}`;
     case 'REMOVE': return `${r.officeName} · ${r.payload.reason}${r.payload.note ? ` — ${r.payload.note}` : ''} · effective ${fmtDate(r.payload.date)}`;
     case 'LEAVE': return `${r.officeName} · ${r.payload.category} (${r.payload.type}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
-    case 'CONFIRM': return `${r.officeName} · probation ends ${fmtDate(r.payload.probationEnd)} · form due ${fmtDate(r.payload.formDue)}`;
+    case 'CONFIRM': return `${r.officeName} · probation ends ${fmtDate(r.payload.probationEnd)}${r.payload.newDesignation ? ` · confirmed as ${r.payload.newDesignation}${r.payload.newProgram ? ` (${r.payload.newProgram})` : ''}` : ` · form due ${fmtDate(r.payload.formDue)}`}`;
     default: return `${r.officeName} · ${r.designation}${r.payload.duplicateAt ? ` · Staff ID already at ${r.payload.duplicateAt}` : ''}`;
   }
 }

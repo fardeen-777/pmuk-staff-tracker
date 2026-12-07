@@ -20,8 +20,9 @@ export const DEFAULT_DESIGNATIONS: Record<DesignationLevel, string[]> = {
     'Speed boat Driver',
     'Office Assistant',
     'Security Guard',
+    'Trainee',
   ],
-  Area: ['Senior Manager & Area Manager', 'Office Assistant'],
+  Area: ['Senior Manager & Area Manager', 'Office Assistant', 'Trainee'],
   Branch: [
     'Branch Manager',
     'Assistant Branch Manager (Accounts)',
@@ -35,8 +36,23 @@ export const DEFAULT_DESIGNATIONS: Record<DesignationLevel, string[]> = {
     'Recovery Officer (BM)',
     'Technical Assistant-2',
     'Office Assistant',
+    'Trainee',
   ],
 };
+
+/** v2.4: designations that carry a PME / PMF tag (Admin → Designations can change this). Everyone else: no tag. */
+export const NEEDS_PROGRAM = new Set([
+  'Branch Manager', 'Senior Manager & Area Manager', 'Assistant Director & Regional Manager', 'Assistant Director (Recovery)',
+  'Assistant Branch Manager (Loan)', 'Assistant Branch Manager (Loan) (Recovery)', 'Community Manager-1', 'Community Manager-1 (Recovery)',
+  'Community Manager-2', 'Community Manager-2 (Recovery)', 'Recovery Officer (BM)',
+]);
+export const TRAINEE = 'Trainee';
+export const isTrainee = (s: string | { designation: string }) => (typeof s === 'string' ? s : s.designation) === TRAINEE;
+/** Does this designation carry PME / PMF? The designation list's tick box wins; the defaults above otherwise. */
+export function needsProgram(designation: string, list: Designation[]): boolean {
+  const d = list.find((x) => x.name === designation && x.needsProgram !== undefined);
+  return d ? !!d.needsProgram : NEEDS_PROGRAM.has(designation);
+}
 
 /**
  * Short code used in the default password (<code>@<ddmmyy of date of birth>), e.g. cm@011294.
@@ -71,6 +87,7 @@ export const DEFAULT_ABBR: Record<string, string> = {
   'Community Manager-2 (Recovery)': 'cm',
   'Recovery Officer (BM)': 'ro',
   'Technical Assistant-2': 'ta',
+  Trainee: 'trainee',
 };
 
 /** Fallback code for a designation that has none: initials of its words, lower case. */
@@ -82,7 +99,7 @@ export function guessAbbr(name: string): string {
 export function defaultDesignations(): Designation[] {
   const out: Designation[] = [];
   (Object.keys(DEFAULT_DESIGNATIONS) as DesignationLevel[]).forEach((level) =>
-    DEFAULT_DESIGNATIONS[level].forEach((name, i) => out.push({ name, level, order: i, retired: false, abbr: DEFAULT_ABBR[name] ?? guessAbbr(name) })),
+    DEFAULT_DESIGNATIONS[level].forEach((name, i) => out.push({ name, level, order: i, retired: false, abbr: DEFAULT_ABBR[name] ?? guessAbbr(name), needsProgram: NEEDS_PROGRAM.has(name) })),
   );
   return out;
 }
@@ -101,23 +118,11 @@ export const GLOBAL_ORDER = [
 ];
 
 /**
- * §7.2 program inference when the source designation carries no PME/PMF tag:
- * ABM (Accounts) and ABM (Acc) Inc. CM-1 → Common; RM, AM, BM, ABM (Loan), CM-1, CM-2 and
- * Recovery roles → PMF; everything else → Common.
+ * §7.2 program inference when the source designation carries no PME/PMF tag (v2.4: no "Common" any more):
+ * RM, AM, BM, ABM (Loan), CM-1, CM-2 and Recovery roles → PMF; everything else → no tag.
  */
 export function inferProgram(designation: string): Program {
-  const d = designation.toLowerCase();
-  if (d.startsWith('assistant branch manager (acc')) return 'Common';
-  if (
-    d.includes('regional manager') ||
-    d.includes('area manager') ||
-    d === 'branch manager' ||
-    d.startsWith('assistant branch manager (loan') ||
-    d.startsWith('community manager') ||
-    d.includes('recovery')
-  )
-    return 'PMF';
-  return 'Common';
+  return NEEDS_PROGRAM.has(designation) || /regional manager|area manager|recovery/i.test(designation) ? 'PMF' : '';
 }
 
 /** Split "Community Manager-1 (PME)" / "Community Manager-1 PMF" into designation + program. */

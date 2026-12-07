@@ -95,45 +95,45 @@ export function buildDemoSeed(): SeedData {
     ['Assistant Director & Regional Manager', 'PMF', 2004],
     ['Assistant Director & Regional Manager', 'PME', 2006],
     ['Assistant Director (Recovery)', 'PMF', 2008],
-    ['Senior Manager (Finance & Accounts)', 'Common', 2007],
-    ['Manager (Finance & Accounts)', 'Common', 2014],
-    ['Senior Manager (HR&Admin)', 'Common', 2009],
-    ['Manager (HR&Admin)', 'Common', 2016],
-    ['Assistant Manager (HR&Admin)', 'Common', 2020],
-    ['Senior Manager (Audit)', 'Common', 2010],
-    ['Manager (Audit)', 'Common', 2024],
-    ['Manager (Audit)', 'Common', 2025],
-    ['Senior Manager (Monitoring)', 'Common', 2012],
-    ['Manager (Monitoring) (BSRM)', 'Common', 2024],
-    ['Manager (Legal)', 'Common', 2018],
+    ['Senior Manager (Finance & Accounts)', '', 2007],
+    ['Manager (Finance & Accounts)', '', 2014],
+    ['Senior Manager (HR&Admin)', '', 2009],
+    ['Manager (HR&Admin)', '', 2016],
+    ['Assistant Manager (HR&Admin)', '', 2020],
+    ['Senior Manager (Audit)', '', 2010],
+    ['Manager (Audit)', '', 2024],
+    ['Manager (Audit)', '', 2025],
+    ['Senior Manager (Monitoring)', '', 2012],
+    ['Manager (Monitoring) (BSRM)', '', 2024],
+    ['Manager (Legal)', '', 2018],
     ['Branch Manager', 'PMF', 2011],
-    ['Driver', 'Common', 2012],
-    ['Speed boat Driver', 'Common', 2019],
-    ['Office Assistant', 'Common', 2010],
-    ['Security Guard', 'Common', 2021],
+    ['Driver', '', 2012],
+    ['Speed boat Driver', '', 2019],
+    ['Office Assistant', '', 2010],
+    ['Security Guard', '', 2021],
   ] as [string, Program, number][]).forEach(([d, p, y]) => add(ro.id, d, p, y));
   // one legacy-format ID (accepted with a warning)
-  add(ro.id, 'Driver', 'Common', 2005, '', '1150/10406');
+  add(ro.id, 'Driver', '', 2005, '', '1150/10406');
 
   aos.forEach((ao) => {
     add(ao.id, 'Senior Manager & Area Manager', 'PME', 2006);
     add(ao.id, 'Senior Manager & Area Manager', 'PMF', 2005);
-    add(ao.id, 'Office Assistant', 'Common', 2013);
+    add(ao.id, 'Office Assistant', '', 2013);
   });
 
   const branchRoster: [string, Program][][] = [
     // Barishal Sadar — 14
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Assistant Branch Manager (Loan) (Recovery)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Community Manager-2 (Recovery)', 'PMF'], ['Recovery Officer (BM)', 'PMF'], ['Technical Assistant-2', 'Common'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Assistant Branch Manager (Loan) (Recovery)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Community Manager-2 (Recovery)', 'PMF'], ['Recovery Officer (BM)', 'PMF'], ['Technical Assistant-2', ''], ['Office Assistant', '']],
     // Hizla — 10
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', '']],
     // Muladi — 9
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Acc) Inc. CM-1', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan) (Recovery)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Acc) Inc. CM-1', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan) (Recovery)', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', '']],
     // Agailjhara — 8
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Office Assistant', '']],
     // Gournadi — 12
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Community Manager-2 (Recovery)', 'PMF'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Accounts)', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Assistant Branch Manager (Loan)', 'PMF'], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-2', 'PMF'], ['Community Manager-2 (Recovery)', 'PMF'], ['Office Assistant', '']],
     // Wazirpur — 9
-    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Acc) Inc. CM-1', 'Common'], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', 'Common']],
+    [['Branch Manager', 'PMF'], ['Assistant Branch Manager (Acc) Inc. CM-1', ''], ['Assistant Branch Manager (Loan)', 'PME'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PMF'], ['Community Manager-1', 'PME'], ['Community Manager-1 (Recovery)', 'PMF'], ['Community Manager-2', 'PMF'], ['Office Assistant', '']],
   ];
   branches.forEach((b, i) =>
     branchRoster[i].forEach(([d, p]) => add(b.id, d, p, d.startsWith('Community') ? 2018 : d === 'Branch Manager' ? 2008 : 2012)),

@@ -3,7 +3,8 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Modal, Notice, ProgramChip } from './ui';
 import { canStartLeave, canStartTransfer, leaveIsDirect } from '../data/scope';
-import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, type Leave, type LeaveCategory, type LeaveType, type Office, type Staff, type StaffRequest } from '../data/types';
+import { isTrainee, needsProgram } from '../data/designations';
+import { LEAVE_CATEGORIES, LEAVE_TYPES, OFFICE_LEVEL, PROGRAMS, type Leave, type LeaveCategory, type LeaveType, type Office, type Staff, type StaffRequest } from '../data/types';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { leaveDays, leaveStatus, leaveText, resignText } from '../lib/leave';
 import { KIND_LABEL, requestWhat } from '../lib/requests';
@@ -213,7 +214,8 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
   const toOffice = model.allOfficeById.get(to);
   const opts = toOffice ? model.designations.filter((d) => d.level === OFFICE_LEVEL[toOffice.type] && !d.retired).sort((a, z) => a.order - z.order).map((d) => d.name) : [];
   const [desig, setDesig] = useState('');
-  const [date, setDate] = useState(todayYmd());
+  const [date, setDate] = useState(direct ? todayYmd() : ''); // HO HRM: effective date; others: optional suggestion
+  const [appliedOn, setAppliedOn] = useState(direct ? '' : todayYmd());
   const [orderRef, setOrderRef] = useState('');
   const [note, setNote] = useState('');
   useEffect(() => {
@@ -223,10 +225,12 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
 
   const go = async () => {
     if (!staff) return;
-    if (await act(() => store.transferStaff({ staffRef: staff.id, toOfficeId: to, toDesignation: desig, effectiveDate: date, orderRef, note }),
+    if (await act(() => store.transferStaff({ staffRef: staff.id, toOfficeId: to, toDesignation: desig, effectiveDate: date, appliedOn, orderRef, note }),
       (res) => res.applied ? `${staff.name} transferred to ${model.label(toOffice)}.` : `Transfer request sent. ${staff.name} moves once it is validated.`)) onClose();
   };
   const fromOffice = staff ? model.allOfficeById.get(staff.officeId) : undefined;
+  const dateErr = !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
+    : direct && !date ? 'Choose the effective date.' : date && appliedOn && date < appliedOn ? 'The effective date cannot be before the application date.' : '';
   const scopeNote = !direct && toOffice
     ? `This sends a request. ${staff?.name ?? 'The person'} stays here until ${model.me.role === 'HRA' ? '' : `the HR&Admin of ${fromOffice ? model.regionById.get(fromOffice.regionId)?.name : 'this Region'}, `}the Transfer admin and HO HRM validate it. The destination's HR&Admin, head and Area Manager are told.`
     : !direct ? 'Choose the destination: any office in any Region.' : null;
@@ -237,7 +241,7 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" disabled={!staff || !to || !desig || !date} onClick={go}>{direct ? 'Transfer' : 'Send request'}</button>
+        <button className="btn btn-primary" disabled={!staff || !to || !desig || !!dateErr} onClick={go}>{direct ? 'Transfer' : 'Send request'}</button>
       </>}
     >
       <div className="space-y-3">
@@ -283,16 +287,22 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
               </select>
             </Field>
             <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Effective date" htmlFor="tr-date" hint={date ? fmtDate(date) : undefined}>
-                <input id="tr-date" type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} />
+              <Field label={direct ? 'Application date (optional)' : 'Application date'} htmlFor="tr-applied" hint={appliedOn ? fmtDate(appliedOn) : 'The date on the application.'}>
+                <input id="tr-applied" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setAppliedOn(e.target.value)} />
               </Field>
+              <Field label={direct ? 'Effective date' : 'Suggested effective date (optional)'} htmlFor="tr-date" hint={date ? fmtDate(date) : direct ? undefined : 'HO HRM sets the final date when validating.'}>
+                <input id="tr-date" type="date" className="input" min={appliedOn || undefined} value={date} onChange={(e) => setDate(e.target.value)} />
+              </Field>
+            </div>
+            {dateErr && (appliedOn || direct) && <p className="-mt-1 text-xs text-danger">{dateErr}</p>}
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Office order no. (optional)" htmlFor="tr-order">
                 <input id="tr-order" className="input" value={orderRef} onChange={(e) => setOrderRef(e.target.value)} />
               </Field>
+              <Field label="Note (optional)" htmlFor="tr-note">
+                <input id="tr-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. On promotion, on request" />
+              </Field>
             </div>
-            <Field label="Note (optional)" htmlFor="tr-note">
-              <input id="tr-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. On promotion, on request" />
-            </Field>
             {scopeNote && <Notice kind="info">{scopeNote}</Notice>}
           </>
         )}
@@ -308,17 +318,17 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
   const act = useAction();
   const direct = model.me.role === 'Admin';
   const [reason, setReason] = useState('');
-  const [appliedOn, setApplied] = useState(todayYmd());
-  const [leaves, setLeaves] = useState(todayYmd());
+  const [appliedOn, setApplied] = useState(direct ? '' : todayYmd());
+  const [leaves, setLeaves] = useState(direct ? todayYmd() : ''); // HO HRM: the leaving date; others: an optional suggestion
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
-  const err = !reason.trim() ? 'Write the reason.' : !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
-    : direct && (!leaves || leaves < appliedOn) ? 'The leaving date cannot be before the application date.' : '';
+  const err = !reason.trim() ? 'Write the reason.' : !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
+    : direct && !leaves ? 'The leaving date is required.' : leaves && appliedOn && leaves < appliedOn ? 'The leaving date cannot be before the application date.' : '';
   const go = async () => {
     setTouched(true);
     if (err) return;
     setBusy(true);
-    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn, effectiveOn: direct ? leaves : undefined }),
+    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn, effectiveOn: direct ? leaves : undefined, suggestedOn: direct ? undefined : leaves || undefined }),
       (res) => res.applied ? `${staff.name} resigned; leaves the roster from ${fmtDate(leaves)}. Everyone concerned is notified.` : `Resignation sent for validation. ${staff.name} stays on the roster until it is validated.`);
     setBusy(false);
     if (ok) onClose();
@@ -341,14 +351,13 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
           <textarea id="rs-reason" className="input min-h-[72px]" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Personal reasons, higher studies, new job" />
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Application date" htmlFor="rs-date" error={touched && err && reason.trim() && !err.startsWith('The leaving') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
+          <Field label={direct ? 'Application date (optional)' : 'Application date'} htmlFor="rs-date" error={touched && err && reason.trim() && !err.startsWith('The leaving') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
             <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
           </Field>
-          {direct && (
-            <Field label="Leaves from (last working day)" htmlFor="rs-leaves" error={touched && err.startsWith('The leaving') ? err : undefined} hint={leaves ? fmtDate(leaves) : undefined}>
-              <input id="rs-leaves" type="date" className="input" min={appliedOn} value={leaves} onChange={(e) => setLeaves(e.target.value)} />
-            </Field>
-          )}
+          <Field label={direct ? 'Leaves from (last working day)' : 'Suggested last working day (optional)'} htmlFor="rs-leaves" error={touched && err.startsWith('The leaving') ? err : undefined}
+            hint={leaves ? fmtDate(leaves) : direct ? undefined : 'HO HRM sets the final date when validating.'}>
+            <input id="rs-leaves" type="date" className="input" min={appliedOn || undefined} value={leaves} onChange={(e) => setLeaves(e.target.value)} />
+          </Field>
         </div>
       </div>
     </Modal>
@@ -362,9 +371,17 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
   const { model } = useApp();
   const admin = model.me.role === 'Admin';
   const [note, setNote] = useState('');
-  const [date, setDate] = useState(r.payload.effectiveOn || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd()));
+  const suggested = r.kind === 'TRANSFER' ? r.payload.effectiveDate : r.payload.effectiveOn || r.payload.suggestedOn;
+  const [date, setDate] = useState(suggested || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd()));
   const [busy, setBusy] = useState(false);
-  const needsDate = admin && mode === 'approve' && r.kind === 'RESIGN';
+  const needsDate = admin && mode === 'approve' && (r.kind === 'RESIGN' || r.kind === 'TRANSFER');
+  // v2.4: confirming a trainee — HO HRM picks the new designation (and PME / PMF where it needs one)
+  const office = model.allOfficeById.get(r.officeId);
+  const trainee = admin && mode === 'approve' && r.kind === 'CONFIRM' && isTrainee(r.designation);
+  const nextOpts = office ? model.designations.filter((d) => d.level === OFFICE_LEVEL[office.type] && !d.retired && !isTrainee(d.name)).sort((a, z) => a.order - z.order) : [];
+  const [next, setNext] = useState({ designation: '', program: '' });
+  const nextNeedsProgram = !!next.designation && needsProgram(next.designation, model.designations);
+  const nextErr = trainee && (!next.designation ? 'Choose the new designation.' : nextNeedsProgram && !next.program ? 'Choose PME or PMF.' : '');
   const noForm = r.kind === 'CONFIRM' && mode === 'approve' && !model.files.some((f) => f.requestId === r.id && f.kind === 'FILLED');
   const finishes = admin || r.kind === 'LEAVE'; // HO HRM's approval (or HR&Admin's on leave) carries it out
   const title = { approve: admin ? 'Validate' : 'Approve', reject: r.kind === 'CONFIRM' ? 'Do not confirm' : 'Reject', cancel: 'Cancel request', undo: 'Undo' }[mode];
@@ -372,7 +389,8 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
   const go = async () => {
     setBusy(true);
     const ok = await act(
-      () => mode === 'approve' ? store.actOnRequest(r.id, true, note, needsDate ? date : undefined)
+      () => mode === 'approve' ? store.actOnRequest(r.id, true, note, needsDate ? date : undefined, false,
+        trainee ? { designation: next.designation, program: nextNeedsProgram ? next.program : '' } : undefined)
         : mode === 'reject' ? store.actOnRequest(r.id, false, note)
         : mode === 'cancel' ? store.cancelRequest(r.id, note)
         : store.undoRequest(r.id),
@@ -389,7 +407,7 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Back</button>
-        <button className={cls('btn', mode === 'approve' ? 'btn-primary' : 'btn-danger')} disabled={busy || (mode === 'reject' && !note.trim()) || (needsDate && !date)} onClick={go}>
+        <button className={cls('btn', mode === 'approve' ? 'btn-primary' : 'btn-danger')} disabled={busy || (mode === 'reject' && !note.trim()) || (needsDate && !date) || !!nextErr} onClick={go}>
           {mode === 'approve' && noForm ? `${title} without the form` : title}
         </button>
       </>}
@@ -405,13 +423,32 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
         {mode === 'undo' && <Notice>This reverses it: {
           r.kind === 'TRANSFER' ? `${r.name} goes back to ${r.officeName} as ${r.payload.fromDesignation}`
             : r.kind === 'HIRE' ? `${r.name} is removed as “Added by mistake”`
-            : r.kind === 'CONFIRM' ? `${r.name} goes back on probation`
-            : r.kind === 'LEAVE' ? 'the leave is cancelled'
+            : r.kind === 'CONFIRM' ? `${r.name} goes back on probation${r.payload.oldDesignation ? ` as ${r.payload.oldDesignation}` : ''}`
+            : r.kind === 'LEAVE' ? (r.payload.prev ? 'the leave goes back to how it was before this change' : 'the leave is deleted (shown as cancelled)')
             : `${r.name} comes back on the roster`}. Everyone concerned is told.</Notice>}
         {needsDate && (
-          <Field label="Leaves from (last working day)" htmlFor="rq-date" hint={date ? fmtDate(date) : undefined}>
+          <Field label={r.kind === 'TRANSFER' ? 'Effective date' : 'Leaves from (last working day)'} htmlFor="rq-date"
+            hint={<>{date ? fmtDate(date) : ''}{r.payload.appliedOn && ` · applied ${fmtDate(r.payload.appliedOn)}`}{suggested && ` · suggested ${fmtDate(suggested)}`}</>}>
             <input id="rq-date" type="date" className="input" min={r.payload.appliedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
+        )}
+        {trainee && (
+          <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+            <Field label="New designation" htmlFor="rq-desig" error={!next.designation ? undefined : nextErr || undefined}>
+              <select id="rq-desig" className="input" value={next.designation} onChange={(e) => setNext({ designation: e.target.value, program: '' })}>
+                <option value="">Choose…</option>
+                {nextOpts.map((d) => <option key={d.name}>{d.name}</option>)}
+              </select>
+            </Field>
+            {nextNeedsProgram && (
+              <Field label="PME / PMF" htmlFor="rq-prog">
+                <select id="rq-prog" className="input" value={next.program} onChange={(e) => setNext({ ...next, program: e.target.value })}>
+                  <option value="">Choose…</option>
+                  {PROGRAMS.map((p) => <option key={p}>{p}</option>)}
+                </select>
+              </Field>
+            )}
+          </div>
         )}
         {mode !== 'undo' && (
           <Field label={mode === 'reject' ? 'Why? (required)' : 'Note (optional)'} htmlFor="rq-note">

@@ -122,7 +122,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
                     </>
                   )}
                   {canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel request</button>}
-                  {admin && r.status === 'Approved' && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+                  {admin && r.status === 'Approved' && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
                 </div>
               </div>
               <ol className="mt-2 flex flex-wrap gap-1" aria-label="Validations">
