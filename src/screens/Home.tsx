@@ -4,7 +4,7 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { NumLink, PageHead, Stat, Icon } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
-import { activeOffices, countsByOffice, sortOffices, sum, updatedSince } from '../lib/stats';
+import { activeOffices, countsByOffice, GRP_NAME, sortOffices, sum, updatedSince, type Counts } from '../lib/stats';
 import { isOverdue, KIND_LABEL, OVERDUE_DAYS, waitingForMe } from '../lib/requests';
 import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util';
 import type { Activity, Office } from '../data/types';
@@ -132,6 +132,31 @@ function ManagerHome() {
   );
 }
 
+/** "By designation" row (v2.4.2): each box shows PMF and PME; Others = Accounts, Office Assistants and other untagged staff. */
+function DesignationBoxes({ t, onOpen }: { t: Counts; onOpen: () => void }) {
+  const n = (x: number) => x.toLocaleString('en-US');
+  const box = 'panel flex min-w-0 flex-col items-start px-2.5 py-2 text-left hover:border-brand sm:px-3 sm:py-2.5';
+  return (
+    <section className="mb-5" aria-labelledby="bydes-h">
+      <h2 id="bydes-h" className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted">By designation</h2>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        {(['CM', 'BM', 'AM', 'RM'] as const).map((g) => (
+          <button key={g} className={box} onClick={onOpen} title={g === 'CM' ? 'Community Managers, ABM (Loan) and recovery designations' : GRP_NAME[g]}>
+            <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">{GRP_NAME[g]}</div>
+            <div className="num mt-1 font-display text-2xl font-semibold">{n(t.pmfBy[g] + t.pmeBy[g])}</div>
+            <div className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold text-pmf">PMF</span> {n(t.pmfBy[g])}</span><span className="num"><span className="font-semibold text-pme">PME</span> {n(t.pmeBy[g])}</span></div>
+          </button>
+        ))}
+        <button className={box} onClick={onOpen} title="Accounts, Office Assistants and other staff without a PME / PMF tag">
+          <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">Others</div>
+          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.common)}</div>
+          <div className="mt-0.5 text-sm text-muted">Accounts &amp; OA</div>
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function AdminHome() {
   const { model, nav, setSummaryFilter, version } = useApp();
   const act = useAction();
@@ -172,6 +197,7 @@ function AdminHome() {
         <Stat label="Updated this month" value={`${updated} / ${offices.length}`} tone={updated === offices.length ? 'ok' : undefined} onClick={() => openOfficeSummary(false)} sub="Changed or reviewed" />
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>
+      <DesignationBoxes t={t} onOpen={() => nav({ page: 'summary', tab: 'designation' })} />
 
       {openReq.length > 0 && (
         <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>

@@ -1,7 +1,23 @@
 import { useMemo } from 'react';
 import { useAction, useApp, type SummaryTab } from '../state';
 import { Icon, NumLink, PageHead, Tabs } from '../components/ui';
-import { activeOffices, countsByOffice, latest, sortOffices, sum, updatedSince, type Counts } from '../lib/stats';
+import { activeOffices, countsByOffice, GRP_LABEL, GRPS, latest, sortOffices, sum, updatedSince, type Counts } from '../lib/stats';
+
+// v2.4.2: PME and PMF are each split into BM / AM / RM / CM & Loan, then Others (Accounts & OA), then Trainees.
+const PROGS = [['PME', 'pmeBy', 'pme', 'text-pme'], ['PMF', 'pmfBy', 'pmf', 'text-pmf']] as const;
+const ROW2 = '!top-[33px]'; // second header row sticks under the first
+const progHead1 = () => PROGS.map(([p, , , tone]) => <th key={p} colSpan={GRPS.length + 1} className={cls('border-l border-line text-center', tone)}>{p}</th>);
+const progHead2 = () => PROGS.flatMap(([p]) => [
+  ...GRPS.map((g, i) => <th key={p + g} className={cls(ROW2, 'px-1.5 text-right', i === 0 && 'border-l border-line')}>{GRP_LABEL[g]}</th>),
+  <th key={p + 't'} className={cls(ROW2, 'px-1.5 text-right')}>Total</th>,
+]);
+const progCells = (c: Counts, link?: (n: number) => React.ReactNode) => PROGS.flatMap(([p, by, tot]) => [
+  ...GRPS.map((g, i) => <td key={p + g} className={cls('num px-1.5 text-right', i === 0 && 'border-l border-line')}>{link ? link(c[by][g]) : c[by][g].toLocaleString('en-US')}</td>),
+  <td key={p + 't'} className="num px-1.5 text-right font-medium">{link ? link(c[tot]) : c[tot].toLocaleString('en-US')}</td>,
+]);
+const progXlsHead = PROGS.flatMap(([p]) => [...GRPS.map((g) => `${p} ${GRP_LABEL[g]}`), `${p} total`]);
+const progXls = (c: Counts) => PROGS.flatMap(([, by, tot]) => [...GRPS.map((g) => c[by][g]), c[tot]]);
+const OTHERS = 'Others (Accounts & OA)';
 import { cls, fmtDate, pct } from '../lib/util';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 import { DesignationBreakdown, designationRows } from './DesignationBreakdown';
@@ -69,18 +85,19 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
         <table className="tbl">
           <thead>
             <tr>
-              {kind === 'area' && <th>Region</th>}
-              <th>{kind === 'region' ? 'Region' : 'Area'}</th>
-              <th className="text-right">Offices</th>
-              <th className="text-right">Staff</th>
-              <th className="text-right">PME</th>
-              <th className="text-right">PMF</th>
-              <th className="text-right">Trainees</th>
-              <th className="text-right">Updated</th>
-              <th className="text-right">Not updated</th>
-              <th className="text-right">% updated</th>
-              <th>Latest update</th>
+              {kind === 'area' && <th rowSpan={2}>Region</th>}
+              <th rowSpan={2}>{kind === 'region' ? 'Region' : 'Area'}</th>
+              <th rowSpan={2} className="text-right">Offices</th>
+              <th rowSpan={2} className="text-right">Staff</th>
+              {progHead1()}
+              <th rowSpan={2} className="border-l border-line text-right" title="Accounts, Office Assistants and other staff without a PME / PMF tag">Others<div className="font-normal normal-case">(Accounts &amp; OA)</div></th>
+              <th rowSpan={2} className="text-right">Trainees</th>
+              <th rowSpan={2} className="text-right">Updated</th>
+              <th rowSpan={2} className="text-right">Not updated</th>
+              <th rowSpan={2} className="text-right">% updated</th>
+              <th rowSpan={2}>Latest update</th>
             </tr>
+            <tr>{progHead2()}</tr>
           </thead>
           <tbody>
             {rows.map((r) => {
@@ -102,8 +119,8 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
                   </td>
                   <td className="text-right"><NumLink n={r.offices.length} onClick={kind === 'region' ? () => goArea(r.id) : drillOffices} /></td>
                   <td className="text-right font-medium"><NumLink n={r.c.total} onClick={drillOffices} /></td>
-                  <td className="text-right"><NumLink n={r.c.pme} onClick={drillOffices} /></td>
-                  <td className="text-right"><NumLink n={r.c.pmf} onClick={drillOffices} /></td>
+                  {progCells(r.c, (n) => <NumLink n={n} onClick={drillOffices} />)}
+                  <td className="border-l border-line text-right"><NumLink n={r.c.common} onClick={drillOffices} /></td>
                   <td className="text-right"><NumLink n={r.c.trainee} onClick={drillOffices} /></td>
                   <td className="text-right"><NumLink n={r.updated} onClick={drillOffices} tone="text-ok" /></td>
                   <td className="text-right"><NumLink n={r.offices.length - r.updated} onClick={() => goOffices(regionId, areaId, true)} tone="text-danger" /></td>
@@ -117,8 +134,8 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
               <td>Total</td>
               <td className="num text-right">{t.n}</td>
               <td className="num text-right">{t.c.total.toLocaleString('en-US')}</td>
-              <td className="num text-right">{t.c.pme.toLocaleString('en-US')}</td>
-              <td className="num text-right">{t.c.pmf.toLocaleString('en-US')}</td>
+              {progCells(t.c)}
+              <td className="num border-l border-line text-right">{t.c.common.toLocaleString('en-US')}</td>
               <td className="num text-right">{t.c.trainee.toLocaleString('en-US')}</td>
               <td className="num text-right">{t.u}</td>
               <td className="num text-right">{t.n - t.u}</td>
@@ -135,9 +152,9 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
     const sinceNote = `Updated = changed or reviewed on or after ${fmtDate(f.since)}`;
     const groupSheet = (rows: GroupRow[], kind: 'region' | 'area') => {
       const t = totalsRow(rows);
-      const headers = [...(kind === 'area' ? ['Region'] : []), kind === 'region' ? 'Region' : 'Area', 'Offices', 'Staff', 'PME', 'PMF', 'Trainees (not in staff)', 'Updated', 'Not updated', '% updated', 'Latest update'];
-      const body = rows.map((r) => [...(kind === 'area' ? [r.region ?? ''] : []), r.name, r.offices.length, r.c.total, r.c.pme, r.c.pmf, r.c.trainee, r.updated, r.offices.length - r.updated, r.offices.length ? Math.round((r.updated / r.offices.length) * 100) / 100 : 0, r.latest ? fmtDate(r.latest) : 'Never']);
-      body.push([...(kind === 'area' ? [''] : []), 'Total', t.n, t.c.total, t.c.pme, t.c.pmf, t.c.trainee, t.u, t.n - t.u, t.n ? Math.round((t.u / t.n) * 100) / 100 : 0, t.latest ? fmtDate(t.latest) : '']);
+      const headers = [...(kind === 'area' ? ['Region'] : []), kind === 'region' ? 'Region' : 'Area', 'Offices', 'Staff', ...progXlsHead, OTHERS, 'Trainees (not in staff)', 'Updated', 'Not updated', '% updated', 'Latest update'];
+      const body = rows.map((r) => [...(kind === 'area' ? [r.region ?? ''] : []), r.name, r.offices.length, r.c.total, ...progXls(r.c), r.c.common, r.c.trainee, r.updated, r.offices.length - r.updated, r.offices.length ? Math.round((r.updated / r.offices.length) * 100) / 100 : 0, r.latest ? fmtDate(r.latest) : 'Never']);
+      body.push([...(kind === 'area' ? [''] : []), 'Total', t.n, t.c.total, ...progXls(t.c), t.c.common, t.c.trainee, t.u, t.n - t.u, t.n ? Math.round((t.u / t.n) * 100) / 100 : 0, t.latest ? fmtDate(t.latest) : '']);
       return { headers, rows: body };
     };
     let sheet;
@@ -146,15 +163,15 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
     else if (tab === 'office')
       sheet = {
         name: 'Office Summary', title: `Office Summary — ${sinceNote}`,
-        headers: ['Region', 'Area', 'Type', 'Office', 'Total', 'PME', 'PMF', 'Trainees (not in total)', 'Last updated', 'Last reviewed', 'Updated by', 'Status'],
+        headers: ['Region', 'Area', 'Type', 'Office', 'Total', ...progXlsHead, OTHERS, 'Trainees (not in total)', 'Last updated', 'Last reviewed', 'Updated by', 'Status'],
         rows: officeRows.map((o) => {
           const c = counts.get(o.id)!;
-          return [model.regionById.get(o.regionId)?.name, o.areaId ? model.areaById.get(o.areaId)?.name : 'Region Office', o.type, model.label(o), c.total, c.pme, c.pmf, c.trainee, o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : 'Never', o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : '', o.lastUpdatedBy ?? '', updatedSince(o, f.since) ? 'Updated' : 'Not updated'];
+          return [model.regionById.get(o.regionId)?.name, o.areaId ? model.areaById.get(o.areaId)?.name : 'Region Office', o.type, model.label(o), c.total, ...progXls(c), c.common, c.trainee, o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : 'Never', o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : '', o.lastUpdatedBy ?? '', updatedSince(o, f.since) ? 'Updated' : 'Not updated'];
         }),
       };
     else {
       const rows = designationRows(filteredStaff, GLOBAL_ORDER).map(([d, r]) => [d, r.pme, r.pmf, r.common, r.pme + r.pmf + r.common + r.missing]);
-      sheet = { name: 'Designation Summary', headers: ['Designation', 'PME', 'PMF', 'No tag', 'Total'], rows };
+      sheet = { name: 'Designation Summary', headers: ['Designation', 'PME', 'PMF', 'Others (no tag)', 'Total'], rows };
     }
     return act(() => downloadXlsx(`${sheet.name.replace(/ /g, '_')}_${fileStamp()}.xlsx`, [sheet]));
   };
@@ -231,10 +248,14 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
           <table className="tbl">
             <thead>
               <tr>
-                <th>Region</th><th>Area</th><th>Type</th><th>Office</th>
-                <th className="text-right">Total</th><th className="text-right">PME</th><th className="text-right">PMF</th><th className="text-right">Trainees</th>
-                <th>Last updated</th><th>Last reviewed</th><th>Updated by</th>
+                <th rowSpan={2}>Region</th><th rowSpan={2}>Area</th><th rowSpan={2}>Type</th><th rowSpan={2}>Office</th>
+                <th rowSpan={2} className="text-right">Total</th>
+                {progHead1()}
+                <th rowSpan={2} className="border-l border-line text-right" title="Accounts, Office Assistants and other staff without a PME / PMF tag">Others<div className="font-normal normal-case">(Accounts &amp; OA)</div></th>
+                <th rowSpan={2} className="text-right">Trainees</th>
+                <th rowSpan={2}>Last updated</th><th rowSpan={2}>Last reviewed</th><th rowSpan={2}>Updated by</th>
               </tr>
+              <tr>{progHead2()}</tr>
             </thead>
             <tbody>
               {officeRows.map((o) => {
@@ -247,8 +268,8 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
                     <td className="whitespace-nowrap text-muted">{o.type}</td>
                     <td className="min-w-[12rem]"><button className="link text-left font-medium" onClick={() => nav({ page: 'office', id: o.id }, { breakdown: true })}>{model.label(o)}</button></td>
                     <td className="text-right font-medium"><NumLink n={c.total} onClick={() => nav({ page: 'office', id: o.id })} /></td>
-                    <td className="num text-right">{c.pme}</td>
-                    <td className="num text-right">{c.pmf}</td>
+                    {progCells(c)}
+                    <td className="num border-l border-line text-right">{c.common}</td>
                     <td className="num text-right text-muted">{c.trainee || ''}</td>
                     <td className={cls('whitespace-nowrap', !upd && 'font-medium text-danger')}>{o.lastUpdatedOn ? fmtDate(o.lastUpdatedOn) : S.notUpdated}</td>
                     <td className={cls('whitespace-nowrap', !upd && !o.lastUpdatedOn && 'text-danger')}>{o.lastReviewedOn ? fmtDate(o.lastReviewedOn) : <span className="text-muted">—</span>}</td>
@@ -256,7 +277,7 @@ export function Summaries({ tab }: { tab: SummaryTab }) {
                   </tr>
                 );
               })}
-              {!officeRows.length && <tr><td colSpan={11} className="py-6 text-center text-muted">No offices match these filters.</td></tr>}
+              {!officeRows.length && <tr><td colSpan={20} className="py-6 text-center text-muted">No offices match these filters.</td></tr>}
             </tbody>
           </table>
         </div>
