@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4 (keeps all data). Works on a v2.0 – v2.3 database.
+-- PMUK Staff Tracker — database update to v2.4.3 (keeps all data). Works on a v2.0 – v2.4.2 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -8,6 +8,8 @@
 --       confirmation forms (Excel upload), leave validation, read/unread notifications.
 -- v2.4: Permissions switches, Trainee, no more "Common" tag, PME/PMF per designation, office comment box,
 --       application date / effective date on transfers and resignations, undo for leave, records with status.
+-- v2.4.3: transfers and resignations dated in the future wait as "Scheduled" and take effect on their date;
+--         a Staff ID change by anyone but HO HRM waits for HO HRM's validation.
 -- =====================================================================================================
 
 -- ---------------------------------------------------------------------------------------- new columns & tables
@@ -39,7 +41,9 @@ create table if not exists app.requests (
 create index if not exists requests_status_idx on app.requests (status);
 create index if not exists requests_staff_ref_idx on app.requests (staff_ref);
 alter table app.requests drop constraint if exists requests_kind_check;
-alter table app.requests add constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM'));
+alter table app.requests add constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID'));
+alter table app.requests drop constraint if exists requests_status_check;
+alter table app.requests add constraint requests_status_check check (status in ('Pending', 'Scheduled', 'Approved', 'Rejected', 'Cancelled', 'Undone'));
 create table if not exists app.files (
   id uuid primary key default gen_random_uuid(),
   request_id uuid not null, staff_ref uuid,
@@ -472,6 +476,7 @@ begin
   insert into _scope_offices select o.id from app.offices o where app.can_view(a, o) and (o.is_active or adm);
   insert into _scope_staff select s.id from app.staff s join _scope_offices so on so.id = s.office_id;
   perform app.sweep_probations();
+  perform app.apply_scheduled();
   return jsonb_build_object(
     'me', app.j_actor(a),
     'version', (select value from app.meta where key = 'version'),
@@ -620,14 +625,29 @@ end $$;
 
 create function public.api_update_staff(p_token text, p_ref uuid, p_input jsonb) returns void
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); cur app.staff; nxt app.staff; o app.offices; v jsonb; ch jsonb := '[]';
+declare a app.actor := app.actor(p_token); cur app.staff; nxt app.staff; o app.offices; v jsonb; ch jsonb := '[]'; r app.requests;
 begin
   select * into cur from app.staff where id = p_ref for update;
   if cur.id is null then perform app.fail('Staff record not found.'); end if;
   if cur.status <> 'Active' then perform app.fail('Restore this person before editing.'); end if;
   o := app.editable_office(cur.office_id, a);
   v := app.validate_staff(o, p_input, cur);
-  if cur.staff_id <> v->>'staffId' then ch := ch || jsonb_build_object('field', 'Staff ID', 'from', cur.staff_id, 'to', v->>'staffId'); end if;
+  -- v2.4.3: only HO HRM changes a Staff ID directly (it is also the login); anyone else's change waits for validation
+  if cur.staff_id <> v->>'staffId' then
+    perform app.check_staff_id(v->>'staffId', cur.id);
+    if a.role <> 'Admin' then
+      if exists (select 1 from app.requests where kind = 'STAFFID' and status = 'Pending' and staff_ref = cur.id) then
+        perform app.fail('A Staff ID change for ' || cur.name || ' is already waiting for HO HRM.');
+      end if;
+      r := app.new_request(a, 'STAFFID', cur, o, null, jsonb_build_object('from', cur.staff_id, 'to', v->>'staffId'), app.chain('STAFFID', o));
+      perform app.notify_all(r, app.actor_label(a) || ' asks to change the Staff ID of ' || cur.name || ' from ' || cur.staff_id || ' to ' || (v->>'staffId')
+        || ' (' || app.label(o) || '). Waiting for your validation.', a);
+      perform app.log(a, 'REQUEST', o, cur, '[]', 'Staff ID change requested: ' || cur.staff_id || ' → ' || (v->>'staffId') || '.', r.id::text);
+      v := v || jsonb_build_object('staffId', cur.staff_id);
+    else
+      ch := ch || jsonb_build_object('field', 'Staff ID', 'from', cur.staff_id, 'to', v->>'staffId');
+    end if;
+  end if;
   if cur.name <> v->>'name' then ch := ch || jsonb_build_object('field', 'Name', 'from', cur.name, 'to', v->>'name'); end if;
   if cur.designation <> v->>'designation' then ch := ch || jsonb_build_object('field', 'Designation', 'from', cur.designation, 'to', v->>'designation'); end if;
   if cur.program <> v->>'program' then ch := ch || jsonb_build_object('field', 'PME / PMF', 'from', cur.program, 'to', v->>'program'); end if;
@@ -905,7 +925,7 @@ create function app.chain(p_kind text, o app.offices) returns jsonb language sql
       ('HIRE', 'HRA', 1), ('HIRE', 'HO_HIRING', 2), ('HIRE', 'Admin', 3),
       ('LEAVE', 'HRA', 1),
       ('CONFIRM', 'HO_CONFIRM', 1), ('CONFIRM', 'Admin', 2),
-      ('REMOVE', 'Admin', 1)) x(kind, role, n)
+      ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1)) x(kind, role, n)
     where x.kind = p_kind
       and (p_kind = 'CONFIRM' or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
   )
@@ -973,6 +993,8 @@ create function app.req_text(r app.requests) returns text language sql stable as
       || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '') || ': ' || app.fmt_date((r.payload->>'from')::date) || ' to ' || app.fmt_date((r.payload->>'to')::date)
     when 'CONFIRM' then 'confirmation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' — probation ends ' || app.fmt_date((r.payload->>'probationEnd')::date)
+    when 'STAFFID' then 'Staff ID change for ' || r.name || ': ' || coalesce(r.payload->>'from', '') || ' → ' || coalesce(r.payload->>'to', '')
+      || ', ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     else 'removal of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' — ' || coalesce(r.payload->>'reason', '') end $$;
 
@@ -993,6 +1015,11 @@ begin
   if k is not null then
     perform app.fail('This person already has a ' || lower(case k when 'TRANSFER' then 'transfer' when 'RESIGN' then 'resignation' else 'removal' end)
       || ' request waiting. Finish or cancel that one first.');
+  end if;
+  select kind into k from app.requests where staff_ref = p_staff and status = 'Scheduled' limit 1;
+  if k is not null then
+    perform app.fail('This person already has a ' || case k when 'TRANSFER' then 'transfer' else 'resignation' end
+      || ' scheduled. HO HRM can undo it on the ' || case k when 'TRANSFER' then 'Transfers' else 'Resignations' end || ' page.');
   end if;
 end $$;
 
@@ -1031,6 +1058,90 @@ begin
   where id = r.id returning * into r;
   perform app.notify_all(r, 'HO HRM did this directly: ' || app.req_text(r) || '.', a);
   return r;
+end $$;
+
+/** v2.4.3: a Staff ID may belong to one active person only. */
+create function app.check_staff_id(p_id text, p_except uuid) returns void language plpgsql stable as $$
+declare d app.staff; dofc text;
+begin
+  if btrim(coalesce(p_id, '')) = '' then perform app.fail('Staff ID is required.'); end if;
+  select * into d from app.staff where staff_id = p_id and status = 'Active' and id <> p_except limit 1;
+  if d.id is not null then
+    select app.label(x) into dofc from app.offices x where x.id = d.office_id;
+    perform app.fail('Staff ID ' || p_id || ' already belongs to ' || d.name || ' (' || dofc || '). Check the number.');
+  end if;
+end $$;
+
+/** Change a Staff ID (and the login username that follows it). */
+create function app.set_staff_id(a app.actor, cur app.staff, p_new text) returns app.staff language plpgsql as $$
+declare o app.offices; old text := cur.staff_id;
+begin
+  select * into o from app.offices where id = cur.office_id;
+  update app.staff set staff_id = p_new, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  update app.users set username = app.unique_username(p_new) where staff_ref = cur.id;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'EDIT', o, cur, jsonb_build_array(jsonb_build_object('field', 'Staff ID', 'from', old, 'to', p_new)));
+  return cur;
+end $$;
+
+/** v2.4.3: a validated transfer / resignation dated after today waits as "Scheduled" and takes effect on its date. */
+create function app.today() returns date language sql stable as $$ select (now() at time zone 'Asia/Dhaka')::date $$;
+
+create function app.schedule(a app.actor, r app.requests, n text, p_eff date) returns app.requests language plpgsql as $$
+declare adm boolean := a.role = 'Admin';
+begin
+  update app.requests set status = 'Scheduled', decided_by = app.actor_label(a), decided_at = now(), decision_note = coalesce(n, ''),
+    payload = payload || jsonb_build_object(case when kind = 'TRANSFER' then 'effectiveDate' else 'effectiveOn' end, p_eff, 'scheduledBy', a.user_id),
+    steps = (select coalesce(jsonb_agg(case
+        when adm and st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Approved', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
+        when adm and st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded', 'note', 'HO HRM validated before this step')
+        else st end order by i), '[]')
+      from jsonb_array_elements(r.steps) with ordinality e(st, i))
+  where id = r.id returning * into r;
+  perform app.notify_all(r, 'HO HRM validated the ' || app.req_text(r) || '. Takes effect on ' || app.fmt_date(p_eff) || '.', a);
+  perform app.log(a, 'REQUEST', (select o from app.offices o where o.id = r.office_id), null, '[]',
+    'Scheduled for ' || app.fmt_date(p_eff) || ': ' || app.req_text(r) || '.', r.id::text);
+  return r;
+end $$;
+
+/** Carry out every scheduled transfer / resignation whose date has come. Runs on every page load and on the keep-alive. */
+create function app.apply_scheduled() returns int language plpgsql as $$
+declare x app.requests; a app.actor; cur app.staff; f app.offices; t app.offices; tr app.transfers; res text; n int := 0; eff date; msg text;
+begin
+  if not exists (select 1 from app.requests where status = 'Scheduled'
+      and coalesce(payload->>'effectiveDate', payload->>'effectiveOn')::date <= app.today()) then
+    return 0;
+  end if;
+  perform pg_advisory_xact_lock(424243);
+  for x in select * from app.requests where status = 'Scheduled'
+      and coalesce(payload->>'effectiveDate', payload->>'effectiveOn')::date <= app.today() order by created_at for update loop
+    a := app.actor_for((select u from app.users u where u.id = x.payload->>'scheduledBy'));
+    if a.user_id is null then a := app.actor_for((select u from app.users u where u.role = 'Admin' and u.is_active order by u.id limit 1)); end if;
+    begin
+      select * into cur from app.staff where id = x.staff_ref for update;
+      if cur.id is null or cur.status <> 'Active' then perform app.fail(x.name || ' is no longer on the active roster.'); end if;
+      if cur.office_id <> x.office_id then perform app.fail(x.name || ' has moved since this was validated.'); end if;
+      select * into f from app.offices where id = x.office_id;
+      if x.kind = 'TRANSFER' then
+        select * into t from app.offices where id = x.to_office_id;
+        if t.id is null or not t.is_active then perform app.fail('The destination office is closed.'); end if;
+        tr := app.do_transfer(a, cur, f, t, x.payload);
+        res := tr.id::text;
+      else
+        eff := (x.payload->>'effectiveOn')::date;
+        cur := app.do_remove(a, cur, 'Resigned', x.payload->>'reason', eff);
+        res := cur.id::text;
+      end if;
+      update app.requests set status = 'Approved', result_ref = res where id = x.id returning * into x;
+      perform app.notify_all(x, 'Took effect today: ' || app.req_text(x) || '.', a);
+      n := n + 1;
+    exception when others then
+      msg := sqlerrm;
+      update app.requests set status = 'Cancelled', decision_note = 'Could not take effect: ' || msg where id = x.id returning * into x;
+      perform app.notify(x.id, 'The scheduled ' || app.req_text(x) || ' could not take effect: ' || msg || ' Start it again if still needed.', 'Admin', null);
+    end;
+  end loop;
+  return n;
 end $$;
 
 -- the actual changes (used directly by HO HRM, or when a request is validated)
@@ -1202,6 +1313,10 @@ begin
     'orderRef', app.norm(p_input->>'orderRef'), 'note', btrim(coalesce(p_input->>'note', '')), 'requestedBy', app.actor_label(a));
   r := app.new_request(a, 'TRANSFER', cur, f, t, p, app.chain('TRANSFER', f));
   if a.role = 'Admin' then
+    if (p->>'effectiveDate')::date > app.today() then
+      r := app.schedule(a, r, '', (p->>'effectiveDate')::date);
+      return jsonb_build_object('applied', false, 'scheduled', true, 'requestId', r.id);
+    end if;
     tr := app.do_transfer(a, cur, f, t, p);
     perform app.record_direct(a, r, tr.id::text);
     return jsonb_build_object('applied', true, 'requestId', r.id);
@@ -1240,6 +1355,10 @@ begin
     eff := (p_input->>'effectiveOn')::date;
     if eff < ap then perform app.fail('The leaving date cannot be before the application date.'); end if;
     update app.requests set payload = payload || jsonb_build_object('effectiveOn', eff) where id = r.id returning * into r;
+    if eff > app.today() then
+      r := app.schedule(a, r, '', eff);
+      return jsonb_build_object('applied', false, 'scheduled', true, 'requestId', r.id);
+    end if;
     st := app.do_remove(a, st, 'Resigned', rs, eff);
     perform app.record_direct(a, r, st.id::text);
     return jsonb_build_object('applied', true, 'requestId', r.id);
@@ -1269,20 +1388,27 @@ begin
   else
     select * into cur from app.staff where id = r.staff_ref for update;
     if cur.id is null or cur.status <> 'Active' then perform app.fail(r.name || ' is no longer on the active roster. Reject or cancel this request.'); end if;
-    if cur.office_id <> r.office_id and r.kind <> 'CONFIRM' then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
-    if r.kind = 'TRANSFER' then
+    if cur.office_id <> r.office_id and r.kind not in ('CONFIRM', 'STAFFID') then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
+    if r.kind = 'STAFFID' then
+      if cur.staff_id <> r.payload->>'from' then perform app.fail('The Staff ID of ' || r.name || ' has changed since this request (now ' || cur.staff_id || '). Reject it.'); end if;
+      perform app.check_staff_id(r.payload->>'to', cur.id);
+      cur := app.set_staff_id(a, cur, r.payload->>'to');
+      res := cur.id::text;
+    elsif r.kind = 'TRANSFER' then
       select * into t from app.offices where id = r.to_office_id;
       if not t.is_active then perform app.fail('The destination office is deactivated.'); end if;
       eff := coalesce(p_effective_on, nullif(r.payload->>'effectiveDate', '')::date);
       if eff is null then perform app.fail('Choose the effective date of the transfer.'); end if;
       if eff < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The effective date cannot be before the application date.'); end if;
       update app.requests set payload = payload || jsonb_build_object('effectiveDate', eff) where id = r.id returning * into r;
+      if eff > app.today() then return app.schedule(a, r, n, eff); end if;
       tr := app.do_transfer(a, cur, o, t, r.payload);
       res := tr.id::text;
     elsif r.kind = 'RESIGN' then
       if p_effective_on is null then perform app.fail('Choose the date the person leaves (last working day).'); end if;
       if p_effective_on < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The leaving date cannot be before the application date.'); end if;
-      update app.requests set payload = payload || jsonb_build_object('effectiveOn', p_effective_on) where id = r.id;
+      update app.requests set payload = payload || jsonb_build_object('effectiveOn', p_effective_on) where id = r.id returning * into r;
+      if p_effective_on > app.today() then return app.schedule(a, r, n, p_effective_on); end if;
       cur := app.do_remove(a, cur, 'Resigned', r.payload->>'reason', p_effective_on);
       res := cur.id::text;
     elsif r.kind = 'LEAVE' then
@@ -1420,8 +1546,20 @@ declare a app.actor := app.require_admin(p_token); r app.requests; cur app.staff
 begin
   select * into r from app.requests where id = p_id for update;
   if r.id is null then perform app.fail('Request not found.'); end if;
-  if r.status <> 'Approved' then perform app.fail('Only finished (approved) requests can be undone.'); end if;
-  if r.kind = 'TRANSFER' then
+  if r.status not in ('Approved', 'Scheduled') then perform app.fail('Only finished (approved) or scheduled requests can be undone.'); end if;
+  if r.status = 'Scheduled' then
+    -- nothing has happened yet: just drop it
+    update app.requests set status = 'Undone', undone_by = app.actor_label(a), undone_at = now() where id = r.id returning * into r;
+    perform app.notify_all(r, 'HO HRM cancelled the scheduled ' || app.req_text(r) || '. Nothing changes.', a);
+    return;
+  end if;
+  if r.kind = 'STAFFID' then
+    select * into cur from app.staff where id = r.staff_ref for update;
+    if cur.id is null then perform app.fail('Staff record not found.'); end if;
+    if cur.staff_id <> r.payload->>'to' then perform app.fail('The Staff ID has changed again since (now ' || cur.staff_id || '); change it by editing.'); end if;
+    perform app.check_staff_id(r.payload->>'from', cur.id);
+    cur := app.set_staff_id(a, cur, r.payload->>'from');
+  elsif r.kind = 'TRANSFER' then
     perform app.undo_transfer(a, r.result_ref::uuid);
   elsif r.kind = 'LEAVE' then
     if r.payload ? 'prev' then
@@ -2013,6 +2151,7 @@ end $$;
 create function public.api_ping() returns text language plpgsql security definer set search_path = app, public as $$
 begin
   perform app.sweep_probations();  -- opens confirmations that fell due, even if nobody signed in
+  perform app.apply_scheduled();   -- v2.4.3: transfers / resignations whose date has come
   return 'ok ' || coalesce((select value::text from app.meta where key = 'version'), '0');
 end $$;
 
@@ -2034,4 +2173,4 @@ end $$;
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';
 
-select 'Update to v2.4 done' as result;
+select 'Update to v2.4.3 done' as result;

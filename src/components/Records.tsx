@@ -9,15 +9,15 @@ import type { RequestKind, StaffRequest } from '../data/types';
 import { canCancel, myWaitingStep, progress, requestWhat, STATUS_CHIP, STATUS_LABEL } from '../lib/requests';
 import { cls, fmtDate, fmtDateTime } from '../lib/util';
 
-export type RecStatus = 'Done' | 'Waiting' | 'Rejected' | 'Cancelled' | 'Undone';
-const ORDER: RecStatus[] = ['Done', 'Waiting', 'Rejected', 'Cancelled', 'Undone'];
-export const REQ_STATUS: Record<Exclude<RecStatus, 'Done'>, StaffRequest['status']> = { Waiting: 'Pending', Rejected: 'Rejected', Cancelled: 'Cancelled', Undone: 'Undone' };
+export type RecStatus = 'Done' | 'Scheduled' | 'Waiting' | 'Rejected' | 'Cancelled' | 'Undone';
+const ORDER: RecStatus[] = ['Done', 'Scheduled', 'Waiting', 'Rejected', 'Cancelled', 'Undone'];
+export const REQ_STATUS: Record<Exclude<RecStatus, 'Done'>, StaffRequest['status']> = { Scheduled: 'Scheduled', Waiting: 'Pending', Rejected: 'Rejected', Cancelled: 'Cancelled', Undone: 'Undone' };
 
 /** Segmented status filter. Rejected and Cancelled show for HO HRM and HO Users only. */
 export function StatusFilter({ value, onChange, counts }: { value: RecStatus; onChange: (v: RecStatus) => void; counts: Partial<Record<RecStatus, number>> }) {
   const { model } = useApp();
   const wide = isHeadOffice(model.me);
-  const shown = ORDER.filter((s) => wide || (s !== 'Rejected' && s !== 'Cancelled'));
+  const shown = ORDER.filter((s) => (wide || (s !== 'Rejected' && s !== 'Cancelled')) && (s !== 'Scheduled' || counts.Scheduled !== undefined));
   return (
     <div className="mb-3 flex flex-wrap items-center gap-1" role="group" aria-label="Status">
       <span className="mr-1 text-xs font-medium uppercase tracking-wide text-muted">Status</span>
@@ -36,7 +36,8 @@ export function requestsWith(list: StaffRequest[], kinds: RequestKind[], st: Exc
 }
 export const countRequests = (list: StaffRequest[], kinds: RequestKind[]) => {
   const c: Partial<Record<RecStatus, number>> = {};
-  for (const st of ['Waiting', 'Rejected', 'Cancelled', 'Undone'] as const) c[st] = requestsWith(list, kinds, st).length;
+  for (const st of ['Scheduled', 'Waiting', 'Rejected', 'Cancelled', 'Undone'] as const) c[st] = requestsWith(list, kinds, st).length;
+  if (!kinds.some((k) => k === 'TRANSFER' || k === 'RESIGN')) delete c.Scheduled; // only transfers and resignations can be scheduled
   return c;
 };
 
@@ -51,10 +52,10 @@ export function RequestRecords({ list, empty, showKind }: { list: StaffRequest[]
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm btn-primary" onClick={() => setDeciding({ r, mode: 'approve' })}><Icon name="check" className="h-3.5 w-3.5" /> {admin ? 'Validate' : 'Approve'}</button>}
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'reject' })}>{r.kind === 'CONFIRM' ? 'No' : 'Reject'}</button>}
       {r.status === 'Pending' && !admin && canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel</button>}
-      {r.status === 'Approved' && admin && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })} aria-label={`Undo for ${r.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+      {(r.status === 'Approved' || r.status === 'Scheduled') && admin && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })} aria-label={`Undo for ${r.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
     </div>
   );
-  const anyActs = list.some((r) => (r.status === 'Pending') || (r.status === 'Approved' && admin));
+  const anyActs = list.some((r) => (r.status === 'Pending') || ((r.status === 'Approved' || r.status === 'Scheduled') && admin));
   return (
     <>
       <div className="panel tbl-wrap max-h-[70vh]">

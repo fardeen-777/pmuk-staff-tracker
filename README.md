@@ -13,7 +13,7 @@ Two modes, same app:
 
 1. **Database.** supabase.com → New project (Region: South Asia (Mumbai)). SQL Editor → New query → paste all of `supabase/setup.sql` → Run. It ends with “PMUK Staff Tracker database is ready”.
    Running it again **wipes all tracker data** (it recreates everything) — only do that to start over.
-   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.4 works on v2.0 – v2.3). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
+   **Updating a live database:** run the newest `supabase/update-*.sql` instead (update-2.4.3 works on v2.0 – v2.4.2). It adds new columns/tables and reloads the functions; data stays. (`scripts/make-sql.ts` builds both files from `schema.sql`; everything between the CODE markers is functions only.)
 2. **Connect the app.** Supabase → Project Settings → API (or *Connect*): copy the Project URL and the anon / publishable key into `.env.production`.
 3. **Host.** Push this folder to a public GitHub repo. Settings → Pages → Source: **GitHub Actions**. The `Deploy to GitHub Pages` workflow builds and publishes on every push to `main`: `https://<user>.github.io/<repo>/`.
 4. **First sign-in.** `admin` / `Admin@2026`. The app asks for a new password straight away. Then Admin → Import → upload `MF_Field_Staff_Status_*.xlsx` → Replace everything. That creates the 605 manager logins (Admin → Users → Login list exports them).
@@ -75,7 +75,7 @@ No component touches `localStorage`, `sessionStorage` or IndexedDB directly.
 - **Office comments** on every office: running log with name, role and time; a dot marks new ones.
 - **Trainee** designation: no PME / PMF, always on probation, never in total staff (own count, own section, own Excel sheet, **Trainees** tab). HO HRM picks the designation at confirmation.
 - **Probation** months 1–24 (default 6). **"Common" is gone**: only designations ticked "PME/PMF" in Admin → Designations carry a tag.
-- Database: run `supabase/update-2.4.sql` (safe to re-run).
+- Database: run `supabase/update-2.4.3.sql` (safe to re-run).
 
 ## What changed in v2.3.2
 

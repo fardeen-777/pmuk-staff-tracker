@@ -147,7 +147,7 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
     ev.push({ date: t.effectiveDate, title: `Transferred to ${t.toOfficeName}`, detail: `from ${t.fromOfficeName}${t.toDesignation !== t.fromDesignation ? ` · ${t.fromDesignation} → ${t.toDesignation}` : ` · ${t.toDesignation}`}${t.orderRef ? ` · order ${t.orderRef}` : ''}`, tone: 'bg-pme', status: t.undoneAt ? 'Undone' : undefined });
   for (const l of model.leaves.filter((x) => x.staffRef === s.id))
     ev.push({ date: l.from, title: `${l.category} (${l.type})`, detail: `${fmtDate(l.from)} – ${fmtDate(l.to)} · ${leaveDays(l)} days${l.note ? ` · ${l.note}` : ''}`, tone: 'bg-warn', status: l.cancelled ? 'Cancelled' : leaveStatus(l) === 'On leave now' ? 'Now' : undefined });
-  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind !== 'LEAVE' && x.kind !== 'TRANSFER')) {
+  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind !== 'LEAVE' && x.kind !== 'TRANSFER' && x.kind !== 'STAFFID')) {
     const when = (r.kind === 'RESIGN' ? r.payload.effectiveOn || r.payload.appliedOn : r.kind === 'REMOVE' ? r.payload.date : null) || (r.decidedAt ?? r.createdAt).slice(0, 10);
     const title = r.kind === 'CONFIRM' ? (r.status === 'Approved' ? `Confirmed${r.payload.newDesignation ? ` as ${r.payload.newDesignation}` : ''}` : 'Confirmation') : r.kind === 'RESIGN' ? 'Resignation' : r.kind === 'REMOVE' ? `Removed (${r.payload.reason})` : 'Hired';
     const detail = r.kind === 'RESIGN' ? [r.payload.appliedOn && `applied ${fmtDate(r.payload.appliedOn)}`, r.payload.effectiveOn && `last day ${fmtDate(r.payload.effectiveOn)}`, r.payload.reason].filter(Boolean).join(' · ')
@@ -156,6 +156,10 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
   }
   for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'TRANSFER' && x.status === 'Pending'))
     ev.push({ date: (r.payload.appliedOn || r.createdAt).slice(0, 10), title: `Transfer to ${r.toOfficeName} requested`, detail: r.payload.effectiveDate ? `suggested ${fmtDate(r.payload.effectiveDate)}` : undefined, tone: 'bg-pme', status: 'Waiting' });
+  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'TRANSFER' && x.status === 'Scheduled'))
+    ev.push({ date: r.payload.effectiveDate ?? '', title: `Transfer to ${r.toOfficeName}`, detail: `validated by ${r.decidedBy}, takes effect on this date`, tone: 'bg-pme', status: 'Scheduled' });
+  for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'STAFFID' && x.status === 'Approved'))
+    ev.push({ date: (r.decidedAt ?? r.createdAt).slice(0, 10), title: `Staff ID changed`, detail: `${r.payload.from} → ${r.payload.to}`, tone: 'bg-line' });
   if (s.employment === 'Probation' && s.probationEnd)
     ev.push({ date: s.probationEnd, title: s.probationEnd < todayYmd() ? 'Probation ended — not confirmed yet' : 'Probation ends', detail: `${s.probationMonths ?? '?'} months`, tone: 'bg-brand' });
   if (s.confirmedOn && !model.requests.some((r) => r.staffRef === s.id && r.kind === 'CONFIRM' && r.status === 'Approved'))

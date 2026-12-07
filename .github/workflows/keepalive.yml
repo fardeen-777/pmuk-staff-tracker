@@ -4,7 +4,7 @@ name: Keep database awake
 
 on:
   schedule:
-    - cron: '17 3 */3 * *'
+    - cron: '5 18 * * *'  # daily, 00:05 Dhaka: keeps the project awake and applies scheduled transfers / resignations
   workflow_dispatch:
 
 permissions:

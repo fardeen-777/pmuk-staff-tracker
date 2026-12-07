@@ -76,7 +76,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
 
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Type">
-          {(['', 'TRANSFER', 'RESIGN', 'HIRE', 'LEAVE', 'CONFIRM', 'REMOVE'] as const).map((k) => (
+          {(['', 'TRANSFER', 'RESIGN', 'HIRE', 'LEAVE', 'CONFIRM', 'REMOVE', 'STAFFID'] as const).map((k) => (
             <button key={k || 'all'} className={cls('btn btn-sm', kind === k && 'btn-primary')} onClick={() => setKind(k)}>{k ? KIND_LABEL[k] + 's' : 'All'}</button>
           ))}
         </div>
@@ -122,7 +122,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
                     </>
                   )}
                   {canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel request</button>}
-                  {admin && r.status === 'Approved' && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+                  {admin && (r.status === 'Approved' || r.status === 'Scheduled') && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
                 </div>
               </div>
               <ol className="mt-2 flex flex-wrap gap-1" aria-label="Validations">

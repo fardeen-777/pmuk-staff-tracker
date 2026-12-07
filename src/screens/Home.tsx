@@ -203,7 +203,7 @@ function AdminHome() {
         <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
           <span>
             <strong className="text-warn">{openReq.length} request{openReq.length === 1 ? '' : 's'}</strong> waiting{admin ? ' for your validation' : ''}
-            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'LEAVE', 'CONFIRM'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
+            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
             {admin && overdue > 0 && <> · <strong className="text-danger">{overdue} older than {OVERDUE_DAYS} days</strong></>}
           </span>
           <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />

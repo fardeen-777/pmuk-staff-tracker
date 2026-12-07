@@ -226,7 +226,9 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
   const go = async () => {
     if (!staff) return;
     if (await act(() => store.transferStaff({ staffRef: staff.id, toOfficeId: to, toDesignation: desig, effectiveDate: date, appliedOn, orderRef, note }),
-      (res) => res.applied ? `${staff.name} transferred to ${model.label(toOffice)}.` : `Transfer request sent. ${staff.name} moves once it is validated.`)) onClose();
+      (res) => res.applied ? `${staff.name} transferred to ${model.label(toOffice)}.`
+        : res.scheduled ? `Scheduled: ${staff.name} moves to ${model.label(toOffice)} on ${fmtDate(date)}. Until then they stay on this roster.`
+        : `Transfer request sent. ${staff.name} moves once it is validated.`)) onClose();
   };
   const fromOffice = staff ? model.allOfficeById.get(staff.officeId) : undefined;
   const dateErr = !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
@@ -329,7 +331,9 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
     if (err) return;
     setBusy(true);
     const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn, effectiveOn: direct ? leaves : undefined, suggestedOn: direct ? undefined : leaves || undefined }),
-      (res) => res.applied ? `${staff.name} resigned; leaves the roster from ${fmtDate(leaves)}. Everyone concerned is notified.` : `Resignation sent for validation. ${staff.name} stays on the roster until it is validated.`);
+      (res) => res.applied ? `${staff.name} resigned; leaves the roster from ${fmtDate(leaves)}. Everyone concerned is notified.`
+        : res.scheduled ? `Scheduled: ${staff.name} leaves the roster on ${fmtDate(leaves)}. Until then they stay on it.`
+        : `Resignation sent for validation. ${staff.name} stays on the roster until it is validated.`);
     setBusy(false);
     if (ok) onClose();
   };
@@ -420,15 +424,18 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
         {noForm && <Notice>The filled confirmation form has not been uploaded yet. You can still go ahead.</Notice>}
         {mode === 'reject' && r.kind === 'CONFIRM' && <Notice kind="info">Nothing is removed: {r.name} stays on probation, and the remark says the deadline was exceeded once probation has ended.</Notice>}
         {mode === 'reject' && !admin && r.kind !== 'CONFIRM' && <Notice kind="info">HO HRM sees your rejection and makes the final call.</Notice>}
-        {mode === 'undo' && <Notice>This reverses it: {
+        {mode === 'undo' && r.status === 'Scheduled' && <Notice>Nothing has happened yet: the scheduled {r.kind === 'TRANSFER' ? 'transfer' : 'resignation'} is dropped and {r.name} stays where they are. Everyone concerned is told.</Notice>}
+        {mode === 'undo' && r.status !== 'Scheduled' && <Notice>This reverses it: {
           r.kind === 'TRANSFER' ? `${r.name} goes back to ${r.officeName} as ${r.payload.fromDesignation}`
             : r.kind === 'HIRE' ? `${r.name} is removed as “Added by mistake”`
             : r.kind === 'CONFIRM' ? `${r.name} goes back on probation${r.payload.oldDesignation ? ` as ${r.payload.oldDesignation}` : ''}`
             : r.kind === 'LEAVE' ? (r.payload.prev ? 'the leave goes back to how it was before this change' : 'the leave is deleted (shown as cancelled)')
+            : r.kind === 'STAFFID' ? `the Staff ID goes back to ${r.payload.from}`
             : `${r.name} comes back on the roster`}. Everyone concerned is told.</Notice>}
         {needsDate && (
           <Field label={r.kind === 'TRANSFER' ? 'Effective date' : 'Leaves from (last working day)'} htmlFor="rq-date"
-            hint={<>{date ? fmtDate(date) : ''}{r.payload.appliedOn && ` · applied ${fmtDate(r.payload.appliedOn)}`}{suggested && ` · suggested ${fmtDate(suggested)}`}</>}>
+            hint={<>{date ? fmtDate(date) : ''}{r.payload.appliedOn && ` · applied ${fmtDate(r.payload.appliedOn)}`}{suggested && ` · suggested ${fmtDate(suggested)}`}
+              {date > todayYmd() && <span className="block text-pme">After today: it waits as “Scheduled” and takes effect on that date.</span>}</>}>
             <input id="rq-date" type="date" className="input" min={r.payload.appliedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
         )}

@@ -75,6 +75,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const leaveBy = useMemo(() => activeLeaveMap(model.leaves), [model.leaves]);
   const openBy = useMemo(() => openRequestMap(model.requests), [model.requests]);
   const leaveReqBy = useMemo(() => pendingByStaff(model.requests, 'LEAVE'), [model.requests]);
+  const staffIdReqBy = useMemo(() => pendingByStaff(model.requests, 'STAFFID'), [model.requests]);
   const newHires = model.requests.filter((r) => r.kind === 'HIRE' && r.status === 'Pending' && r.officeId === office.id);
   const inBy = useMemo(() => recentTransferIn(model.transfers, everyone), [model.transfers, everyone]);
   const onLeaveNow = active.filter((s) => { const l = leaveBy.get(s.id); return l && leaveStatus(l) === 'On leave now'; }).length;
@@ -179,6 +180,12 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
         {rq && (
           <div className={cls('text-[13px] font-medium', rq.kind === 'TRANSFER' ? 'text-pme' : 'text-danger')}>
             {requestRemark(rq)}
+            <button className="link ml-1 text-xs" onClick={() => nav(rq.status !== 'Scheduled' ? { page: 'requests' } : rq.kind === 'TRANSFER' ? { page: 'transfers' } : { page: 'resign' })}>View</button>
+          </div>
+        )}
+        {staffIdReqBy.has(s.id) && (
+          <div className="text-[13px] font-medium text-warn">
+            {requestRemark(staffIdReqBy.get(s.id)!)}
             <button className="link ml-1 text-xs" onClick={() => nav({ page: 'requests' })}>View</button>
           </div>
         )}
@@ -569,7 +576,8 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
     if (!valid) return;
     setBusy(true);
     const ok = staff
-      ? await act(() => store.updateStaff(staff.id, payload), 'Saved.')
+      ? await act(() => store.updateStaff(staff.id, payload),
+        !direct && payload.staffId.trim() !== staff.staffId ? `Saved. The new Staff ID (${payload.staffId.trim()}) waits for HO HRM's validation; until then the old one stays.` : 'Saved.')
       : await addNew();
     setBusy(false);
     if (ok) onClose();

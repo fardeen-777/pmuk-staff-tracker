@@ -118,10 +118,11 @@ export interface Leave {
 }
 
 // ---------------------------------------------------------------- requests (v2.2)
-export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM';
+export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID';
 /** A step's role: a login role, or an HO admin category (HO_HIRING, HO_TRANSFER, HO_RESIGN, HO_CONFIRM). */
 export type StepRole = Role | `HO_${HoRole}`;
-export type RequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled' | 'Undone';
+/** Scheduled (v2.4.3): validated, waits for its effective date. */
+export type RequestStatus = 'Pending' | 'Scheduled' | 'Approved' | 'Rejected' | 'Cancelled' | 'Undone';
 export type StepStatus = 'Waiting' | 'Approved' | 'Rejected' | 'Superseded';
 /** One validation a request needs: from whoever holds `role` at `scope` (BM → office, AM → area, RM / HR&Admin → region). */
 export interface RequestStep {

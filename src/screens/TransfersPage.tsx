@@ -79,7 +79,7 @@ export function TransfersPage() {
     <>
       <PageHead
         title="Transfers"
-        sub={model.me.role === 'Admin' ? 'Every transfer: done, waiting, rejected, cancelled and undone. Yours apply at once; anyone else\'s waits until you set the effective date and validate. Undo puts the person back.'
+        sub={model.me.role === 'Admin' ? 'Every transfer: done, scheduled, waiting, rejected, cancelled and undone. Anything dated after today waits as Scheduled and takes effect on its date. Undo puts the person back.'
           : 'Every transfer in the offices you look after, with its status. Requests waiting for you are also under Requests.'}
         actions={<>
           {model.offices.some((o) => canStartTransfer(model.me, o)) && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="move" /> New transfer</button>}

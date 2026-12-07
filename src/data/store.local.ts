@@ -566,7 +566,7 @@ async function editableOffice(t: TxApi, officeId: string, a: Actor): Promise<Off
 }
 
 /** In the database version a non-Admin's hire / transfer / removal / resignation waits as a request (applied: false). */
-export interface ActResult { applied: boolean; requestId?: string; duplicateAt?: string | null }
+export interface ActResult { applied: boolean; scheduled?: boolean; requestId?: string; duplicateAt?: string | null }
 
 export async function addStaff(officeId: string, input: StaffInput & { force?: boolean }): Promise<ActResult> {
   const { a, s } = await who();
