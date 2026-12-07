@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import * as store from '../data/store';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
 import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
-import { PersonTimeline } from '../components/OfficeExtras';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { GLOBAL_ORDER } from '../data/designations';
 import { REMOVE_REASONS, type Staff, type StaffRequest } from '../data/types';
 import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
@@ -13,15 +13,14 @@ const REASONS = ['Resigned', ...REMOVE_REASONS];
 
 /** Everyone who left (resigned or removed), in scope. Starts on resignations; HO HRM can bring anyone back. */
 export function LeaversPage() {
-  const { model, nav } = useApp();
+  const { model } = useApp();
   const act = useAction();
   const admin = model.me.role === 'Admin';
   const blank = { reason: '', from: '', to: '', regionId: '', areaId: '', designation: '', q: '' };
-  const [f, setF] = useState(blank);
+  const [f, setF] = useKeep('leavers.f', blank);
   const [undoing, setUndoing] = useState<string | null>(null);
-  const [tab, setTab] = useState<'resign' | 'removed'>('resign');
-  const [status, setStatus] = useState<RecStatus>('Done');
-  const [timeline, setTimeline] = useState<string | null>(null);
+  const [tab, setTab] = useKeep<'resign' | 'removed'>('leavers.tab', 'resign');
+  const [status, setStatus] = useKeep<RecStatus>('leavers.status', 'Done');
   const kind = tab === 'resign' ? 'RESIGN' as const : 'REMOVE' as const;
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
@@ -185,11 +184,11 @@ export function LeaversPage() {
                     </td>
                   )}
                   <td className="whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
-                  <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
-                  <td className="min-w-[9rem]"><button className="link text-left font-medium" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button><div><ProgramChip p={s.program} /></div></td>
+                  <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                  <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /><div><ProgramChip p={s.program} /></div></td>
                   <td className="min-w-[10rem]">{s.designation}</td>
                   <td className="min-w-[10rem]">
-                    {o && model.officeById.has(o.id) ? <button className="link text-left" onClick={() => nav({ page: 'office', id: o.id })}>{o.name}</button> : (o?.name ?? '')}
+                    <OfficeLink id={o?.id} name={o?.name ?? ''} highlight={s.id} tab="removed" />
                     <div className="text-xs text-muted">{[areaName(o?.areaId), regionName(o?.regionId)].filter(Boolean).join(' · ')}</div>
                   </td>
                   <td className="min-w-[8rem]">
@@ -206,7 +205,6 @@ export function LeaversPage() {
         </table>
       </div>
       </>}
-      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
     </>
   );
 }

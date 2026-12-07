@@ -1,6 +1,7 @@
 import type { Activity } from '../data/types';
 import { cls, fmtDateTime } from '../lib/util';
 import { useApp } from '../state';
+import { IdLink, OfficeLink, PersonLink } from './Links';
 
 const VERB: Record<Activity['action'], string> = {
   ADD: 'added',
@@ -34,8 +35,7 @@ const q = (s: string) => (s === '' ? '""' : `"${s}"`);
 
 /** Plain-language entry, e.g. "Md. X (BM, Hizla Branch) added Y (0999991126, Community Manager-1, PME) — 23 November 2026, 11:42". */
 export function ActivityItem({ a, compact, onOpen, onMarkRead }: { a: Activity; compact?: boolean; onOpen?: () => void; onMarkRead?: () => void }) {
-  const { nav, model } = useApp();
-  const canOpen = a.officeId && model.officeById.has(a.officeId);
+  const { model } = useApp();
   const officePart = a.officeName && !(a.action === 'REVIEWED');
   return (
     <div className={cls('flex gap-3 py-2.5', !a.readByAdmin && model.me.role === 'Admin' && 'relative')}>
@@ -49,34 +49,28 @@ export function ActivityItem({ a, compact, onOpen, onMarkRead }: { a: Activity; 
           {VERB[a.action]}{' '}
           {a.staffName && (
             <>
-              <strong>{a.staffName}</strong>{' '}
+              <PersonLink staffRef={a.staffRef} name={a.staffName} onGo={onOpen} />{' '}
               <span className="text-muted">
-                (<span className="font-mono text-[13px]">{a.staffId}</span>{a.summary ? `, ${a.summary}` : ''})
+                ({a.staffId ? <IdLink staffRef={a.staffRef} staffId={a.staffId} /> : null}{a.summary ? `, ${a.summary}` : ''})
               </span>{' '}
             </>
           )}
-          {a.action === 'REVIEWED' && a.officeName && <strong>{a.officeName}</strong>}
+          {a.action === 'REVIEWED' && a.officeName && <OfficeLink id={a.officeId} name={a.officeName} onGo={onOpen} className="font-semibold" />}
           {officePart && a.staffName && (
             <>
               {a.action === 'ADD' ? 'to' : a.action === 'REMOVE' || a.action === 'TRANSFER' ? 'from' : 'at'}{' '}
-              {canOpen && a.action !== 'TRANSFER' ? (
-                <button className="link" onClick={() => { onOpen?.(); nav({ page: 'office', id: a.officeId! }, { highlight: a.staffRef ?? undefined }); }}>{a.officeName}</button>
-              ) : (
-                a.officeName
-              )}
+              <OfficeLink id={a.officeId} name={a.officeName} highlight={a.action === 'TRANSFER' ? undefined : a.staffRef} onGo={onOpen} />
               {a.action === 'TRANSFER' && a.toOfficeName && (
                 <>
                   {' '}to{' '}
-                  {a.toOfficeId && model.officeById.has(a.toOfficeId) ? (
-                    <button className="link" onClick={() => { onOpen?.(); nav({ page: 'office', id: a.toOfficeId! }, { highlight: a.staffRef ?? undefined }); }}>{a.toOfficeName}</button>
-                  ) : a.toOfficeName}
+                  <OfficeLink id={a.toOfficeId} name={a.toOfficeName} highlight={a.staffRef} onGo={onOpen} />
                 </>
               )}
             </>
           )}
           {officePart && !a.staffName && a.officeName && (
             <>
-              {' '}— {a.officeName}
+              {' '}— <OfficeLink id={a.officeId} name={a.officeName} onGo={onOpen} />
             </>
           )}
           <span className="text-muted"> — {fmtDateTime(a.timestamp)}</span>

@@ -5,6 +5,7 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Icon } from './ui';
 import { isConfirmAdmin, perm } from '../data/scope';
+import { IdLink } from './Links';
 import type { FileRec, Office, Staff, StaffRequest } from '../data/types';
 import { cls, fmtDate, fmtDateTime, todayYmd } from '../lib/util';
 import { saveFile } from '../lib/excel';
@@ -102,7 +103,7 @@ export function OfficeConfirmations({ office, staff }: { office: Office; staff: 
           return (
             <li key={r.id} className="grid gap-2 py-2 text-sm sm:grid-cols-[minmax(0,14rem)_1fr]">
               <div className="min-w-0">
-                <div><span className="font-mono text-[13px]">{r.staffId}</span> · <strong>{r.name}</strong></div>
+                <div><IdLink staffRef={r.staffRef} staffId={r.staffId} /> · <strong>{r.name}</strong></div>
                 <div className="text-xs text-muted">{r.designation} · probation ends {fmtDate(r.payload.probationEnd)}</div>
                 <div className={cls('text-xs font-medium', st.tone)}>{st.text}</div>
               </div>

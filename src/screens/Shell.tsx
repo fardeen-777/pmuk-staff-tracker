@@ -10,6 +10,8 @@ import { HO_ROLE_LABEL, ROLE_LABEL, type Activity } from '../data/types';
 import { canSeeProbations } from '../data/scope';
 import { ProbationsPage } from './ProbationsPage';
 import { TraineesPage } from './TraineesPage';
+import { PersonTimeline } from '../components/OfficeExtras';
+import { OfficeLink, PersonLink } from '../components/Links';
 import { PermissionsPage } from './PermissionsPage';
 import { LeavePage } from './LeavePage';
 import { TransfersPage } from './TransfersPage';
@@ -24,7 +26,7 @@ import { ActivityPage } from './ActivityPage';
 import { AdminPage } from './Admin';
 
 export function Shell() {
-  const { model, route, nav, logout, toasts, dismissToast, liveActivity, toast } = useApp();
+  const { model, route, nav, logout, toasts, dismissToast, liveActivity, toast, profile, openProfile } = useApp();
   const [menu, setMenu] = useState(false);
   const me = model.me;
   const [pw, setPw] = useState<'ask' | 'force' | null>(
@@ -125,6 +127,7 @@ export function Shell() {
       <main className="gutter mx-auto w-full max-w-[1200px] flex-1 py-5">
         <Page route={route} />
       </main>
+      {profile && <PersonTimeline staffRef={profile} onClose={() => openProfile(null)} />}
 
       <footer className="gutter mx-auto w-full max-w-[1200px] pb-6 pt-2 text-xs text-muted">
         {model.storage === 'memory' ? (
@@ -264,6 +267,19 @@ function NoticeBell() {
                   <span className={cls(!n.read && 'font-medium')}>{!n.read && <span className="mr-1 inline-block h-2 w-2 rounded-full bg-danger align-middle" aria-label="unread" />}{n.text}</span>
                   <span className="block text-xs text-muted">{fmtDateTime(n.createdAt)}</span>
                 </button>
+                {(() => {
+                  // v2.4.4: jump straight to the person or the offices this notice is about
+                  const r = n.requestId ? model.requests.find((x) => x.id === n.requestId) : undefined;
+                  if (!r) return null;
+                  const go = () => { setOpen(false); if (!n.read) store.markNoticesRead([n.id]).catch(() => undefined); };
+                  return (
+                    <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs">
+                      {r.staffRef && <PersonLink staffRef={r.staffRef} name={r.name} onGo={go} className="font-normal" />}
+                      <OfficeLink id={r.officeId} highlight={r.staffRef} onGo={go} />
+                      {r.toOfficeId && <><span className="text-muted">→</span><OfficeLink id={r.toOfficeId} onGo={go} /></>}
+                    </div>
+                  );
+                })()}
               </li>
             ))}
           </ul>

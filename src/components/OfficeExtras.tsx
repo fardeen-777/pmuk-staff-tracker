@@ -7,8 +7,9 @@ import { canComment } from '../data/scope';
 import type { Model } from '../data/store';
 import type { Office, OfficeComment, Staff } from '../data/types';
 import { cls, fmtDate, fmtDateTime, todayYmd } from '../lib/util';
-import { leaveDays, leaveStatus } from '../lib/leave';
-import { STATUS_LABEL } from '../lib/requests';
+import { activeLeaveMap, leaveDays, leaveStatus, leaveText, recentTransferIn } from '../lib/leave';
+import { openRequestMap, pendingByStaff, probationRemark, requestRemark, STATUS_LABEL } from '../lib/requests';
+import { OfficeLink } from './Links';
 
 // ------------------------------------------------------------------ comments
 /** Comments on this office I have not seen yet (other people's, newer than my last look). */
@@ -134,13 +135,33 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
   const live = transfers.filter((t) => !t.undoneAt);
 
   // offices served, oldest first
-  const posts: { office: string; designation: string; from: string | null; to: string | null }[] = [];
-  let cur = { office: live[0]?.fromOfficeName ?? name(s.officeId), designation: live[0]?.fromDesignation ?? s.designation, from: s.joinedOn };
+  const posts: { officeId: string; office: string; designation: string; from: string | null; to: string | null }[] = [];
+  let cur = { officeId: live[0]?.fromOfficeId ?? s.officeId, office: live[0]?.fromOfficeName ?? name(s.officeId), designation: live[0]?.fromDesignation ?? s.designation, from: s.joinedOn };
   for (const t of live) {
     posts.push({ ...cur, to: t.effectiveDate });
-    cur = { office: t.toOfficeName, designation: t.toDesignation, from: t.effectiveDate };
+    cur = { officeId: t.toOfficeId, office: t.toOfficeName, designation: t.toDesignation, from: t.effectiveDate };
   }
-  posts.push({ office: name(s.officeId), designation: s.designation, from: cur.from, to: s.status === 'Removed' ? s.removedOn : null });
+  posts.push({ officeId: s.officeId, office: name(s.officeId), designation: s.designation, from: cur.from, to: s.status === 'Removed' ? s.removedOn : null });
+
+  // the profile card: what the office page shows about this person, in one place
+  const o = model.allOfficeById.get(s.officeId);
+  const area = o?.areaId ? model.areaById.get(o.areaId)?.name : null;
+  const region = o ? model.regionById.get(o.regionId)?.name : null;
+  const lv = activeLeaveMap(model.leaves).get(s.id);
+  const openReq = openRequestMap(model.requests).get(s.id);
+  const leaveReq = pendingByStaff(model.requests, 'LEAVE').get(s.id);
+  const idReq = pendingByStaff(model.requests, 'STAFFID').get(s.id);
+  const tin = recentTransferIn(model.transfers, [s]).get(s.id);
+  const prob = probationRemark(s);
+  const remarkLines: { text: string; tone: string }[] = [
+    ...(prob ? [{ text: prob, tone: prob.includes('exceeded') ? 'text-danger' : 'text-brand' }] : []),
+    ...(leaveReq ? [{ text: requestRemark(leaveReq), tone: 'text-warn' }] : []),
+    ...(openReq ? [{ text: requestRemark(openReq), tone: openReq.kind === 'TRANSFER' ? 'text-pme' : 'text-danger' }] : []),
+    ...(idReq ? [{ text: requestRemark(idReq), tone: 'text-warn' }] : []),
+    ...(tin ? [{ text: `Transferred in from ${tin.fromOfficeName}, ${fmtDate(tin.effectiveDate)}`, tone: 'text-muted' }] : []),
+    ...(s.remarks ? [{ text: s.remarks, tone: 'text-ink' }] : []),
+  ];
+  const doneTransfers = [...live].reverse();
 
   if (s.joinedOn) ev.push({ date: s.joinedOn, title: 'Joined PMUK', detail: posts[0].designation + ' · ' + posts[0].office, tone: 'bg-ok' });
   for (const t of transfers)
@@ -170,9 +191,39 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
   ev.sort((a, z) => z.date.localeCompare(a.date));
 
   return (
-    <Modal title={`${s.name} — work history`} onClose={onClose} wide footer={<button className="btn" onClick={onClose}>Close</button>}>
+    <Modal title={`${s.name} — profile`} onClose={onClose} wide footer={<button className="btn" onClick={onClose}>Close</button>}>
       <div className="space-y-4 text-sm">
-        <p className="text-muted"><span className="font-mono">{s.staffId}</span> · {s.designation} <ProgramChip p={s.program} /> · {name(s.officeId)}{s.status === 'Removed' && <span className="chip ml-1 bg-danger-soft text-danger">Left</span>}</p>
+        <section className="rounded-md border border-line bg-sunken/40 p-3" aria-label="Profile">
+          <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[9rem_1fr]">
+            <dt className="text-muted">Staff ID</dt><dd className="font-mono">{s.staffId}</dd>
+            <dt className="text-muted">Current role</dt>
+            <dd><span className="font-medium">{s.designation}</span> {s.program && <ProgramChip p={s.program} />}
+              <span className="ml-1 text-muted">· {s.employment === 'Probation' ? 'On probation' : 'Permanent'}{s.joinedOn && ` · joined ${fmtDate(s.joinedOn)}`}</span></dd>
+            <dt className="text-muted">{s.status === 'Active' ? 'Office' : 'Last office'}</dt>
+            <dd>
+              <OfficeLink id={s.officeId} highlight={s.id} tab={s.status === 'Active' ? undefined : 'removed'} className="font-medium" />
+              <span className="text-muted">{[area, region].filter(Boolean).map((x) => ` · ${x}`).join('')}</span>
+              {s.status === 'Removed' && <div className="text-danger">Left: {s.removedReason}{s.removedOn && `, ${fmtDate(s.removedOn)}`}</div>}
+            </dd>
+            <dt className="text-muted">Leave</dt>
+            <dd>{lv ? <span className={leaveStatus(lv) === 'On leave now' ? 'font-medium text-warn' : 'text-pme'}>{leaveStatus(lv) === 'Upcoming' ? 'Upcoming: ' : ''}{leaveText(lv)} <span className="font-normal text-muted">({lv.category}, {lv.type})</span></span> : <span className="text-muted">Not on leave</span>}</dd>
+            <dt className="text-muted">Transfers</dt>
+            <dd>
+              {doneTransfers.length === 0 ? <span className="text-muted">None since 4 Dec 2026</span> : (
+                <ul className="space-y-0.5">
+                  {doneTransfers.map((t) => (
+                    <li key={t.id}>
+                      <OfficeLink id={t.fromOfficeId} name={t.fromOfficeName} /> <span className="text-muted">→</span> <OfficeLink id={t.toOfficeId} name={t.toOfficeName} />
+                      <span className="text-muted"> · effective {fmtDate(t.effectiveDate)}{t.toDesignation !== t.fromDesignation ? ` · ${t.fromDesignation} → ${t.toDesignation}` : ''}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </dd>
+            <dt className="text-muted">Remarks</dt>
+            <dd>{remarkLines.length ? <ul className="space-y-0.5">{remarkLines.map((r, i) => <li key={i} className={cls('break-words', r.tone)}>{r.text}</li>)}</ul> : <span className="text-muted">—</span>}</dd>
+          </dl>
+        </section>
         <section>
           <h3 className="mb-1.5 font-semibold">Offices and designations</h3>
           <div className="tbl-wrap rounded-md border border-line">
@@ -180,14 +231,14 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
               <thead><tr><th>From</th><th>To</th><th>Office</th><th>Designation</th></tr></thead>
               <tbody>
                 {[...posts].reverse().map((p, i) => (
-                  <tr key={i}><td className="whitespace-nowrap">{p.from ? fmtDate(p.from) : '—'}</td><td className="whitespace-nowrap">{p.to ? fmtDate(p.to) : <span className="text-ok">now</span>}</td><td>{p.office}</td><td>{p.designation}</td></tr>
+                  <tr key={i}><td className="whitespace-nowrap">{p.from ? fmtDate(p.from) : '—'}</td><td className="whitespace-nowrap">{p.to ? fmtDate(p.to) : <span className="text-ok">now</span>}</td><td><OfficeLink id={p.officeId} name={p.office} /></td><td>{p.designation}</td></tr>
                 ))}
               </tbody>
             </table>
           </div>
         </section>
         <section>
-          <h3 className="mb-1.5 font-semibold">Timeline</h3>
+          <h3 className="mb-1.5 font-semibold">Work history</h3>
           <ol className="relative ml-1.5 border-l border-line">
             {ev.map((e, i) => (
               <li key={i} className="mb-3 ml-4">

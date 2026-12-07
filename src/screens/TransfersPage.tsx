@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import * as store from '../data/store';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
 import { TransferDialog } from '../components/StaffDialogs';
 import { canStartTransfer } from '../data/scope';
 import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
-import { PersonTimeline } from '../components/OfficeExtras';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { GLOBAL_ORDER } from '../data/designations';
 import { PROGRAMS, type Transfer } from '../data/types';
 import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
@@ -13,14 +13,13 @@ import { downloadXlsx, fileStamp } from '../lib/excel';
 
 /** Full transfer history in scope, with filters by date, place, designation and program. */
 export function TransfersPage() {
-  const { model, nav } = useApp();
+  const { model } = useApp();
   const act = useAction();
   const blank = { from: '', to: '', regionId: '', areaId: '', officeId: '', direction: 'both', designation: '', program: '', q: '', crossRegion: false };
-  const [f, setF] = useState(blank);
+  const [f, setF] = useKeep('transfers.f', blank);
   const [creating, setCreating] = useState(false);
   const [undoing, setUndoing] = useState<string | null>(null);
-  const [status, setStatus] = useState<RecStatus>('Done');
-  const [timeline, setTimeline] = useState<string | null>(null);
+  const [status, setStatus] = useKeep<RecStatus>('transfers.status', 'Done');
   const admin = model.me.role === 'Admin';
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
@@ -184,18 +183,13 @@ export function TransfersPage() {
                   </td>
                 )}
                 <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}{t.undoneAt && <div><span className="chip bg-sunken text-muted">Undone</span></div>}</td>
-                <td className="whitespace-nowrap font-mono text-[13px]">{t.staffId}</td>
+                <td className="whitespace-nowrap"><IdLink staffRef={t.staffRef} staffId={t.staffId} /></td>
                 <td className="min-w-[9rem]">
-                  {model.staff.some((s) => s.id === t.staffRef)
-                    ? <button className="link text-left font-medium" onClick={() => setTimeline(t.staffRef)} title="Work history">{t.name}</button>
-                    : <span className="font-medium">{t.name}</span>}
-                  {model.officeById.has(t.toOfficeId) && model.staff.some((s) => s.id === t.staffRef && s.officeId === t.toOfficeId) && (
-                    <button className="ml-1 text-xs text-muted hover:underline" onClick={() => nav({ page: 'office', id: t.toOfficeId }, { highlight: t.staffRef })}>roster</button>
-                  )}
+                  <PersonLink staffRef={t.staffRef} name={t.name} />
                   <div><ProgramChip p={t.program} /></div>
                 </td>
-                <td className="min-w-[10rem]">{t.fromOfficeName}<div className="text-xs text-muted">{[areaName(t.fromAreaId), regionName(t.fromRegionId)].filter(Boolean).join(' · ')}</div></td>
-                <td className="min-w-[10rem]">{t.toOfficeName}<div className="text-xs text-muted">{[areaName(t.toAreaId), regionName(t.toRegionId)].filter(Boolean).join(' · ')}</div></td>
+                <td className="min-w-[10rem]"><OfficeLink id={t.fromOfficeId} name={t.fromOfficeName} /><div className="text-xs text-muted">{[areaName(t.fromAreaId), regionName(t.fromRegionId)].filter(Boolean).join(' · ')}</div></td>
+                <td className="min-w-[10rem]"><OfficeLink id={t.toOfficeId} name={t.toOfficeName} highlight={t.staffRef} /><div className="text-xs text-muted">{[areaName(t.toAreaId), regionName(t.toRegionId)].filter(Boolean).join(' · ')}</div></td>
                 <td className="min-w-[11rem]">{t.fromDesignation}{t.toDesignation !== t.fromDesignation && <div className="text-xs">→ <span className="font-medium">{t.toDesignation}</span></div>}</td>
                 <td className="whitespace-nowrap text-muted">{t.orderRef}{t.note && <div className="max-w-[12rem] whitespace-normal text-xs">{t.note}</div>}</td>
                 <td className="whitespace-nowrap text-muted">{t.createdBy}<div className="text-xs">{fmtDateTime(t.createdAt)}</div>{t.undoneBy && <div className="text-xs">Undone by {t.undoneBy}</div>}</td>
@@ -207,7 +201,6 @@ export function TransfersPage() {
       </div>
       </>}
       {creating && <TransferDialog onClose={() => setCreating(false)} />}
-      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
     </>
   );
 }

@@ -1,9 +1,9 @@
 // v2.4 Trainees: never counted in total staff. HO HRM and HO Users see everyone; field managers (BM / AM / RM / HR&Admin)
 // see their own trainees in full and the country only as totals.
-import { useMemo, useState } from 'react';
-import { useAction, useApp } from '../state';
+import { useMemo } from 'react';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, Stat } from '../components/ui';
-import { PersonTimeline } from '../components/OfficeExtras';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { isHeadOffice } from '../data/scope';
 import { isTrainee } from '../data/designations';
 import type { Staff } from '../data/types';
@@ -12,11 +12,10 @@ import { probationRemark } from '../lib/requests';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 
 export function TraineesPage() {
-  const { model, nav } = useApp();
+  const { model } = useApp();
   const act = useAction();
   const wide = isHeadOffice(model.me);
-  const [f, setF] = useState({ q: '', regionId: '', areaId: '' });
-  const [timeline, setTimeline] = useState<string | null>(null);
+  const [f, setF] = useKeep('trainees.f', { q: '', regionId: '', areaId: '' });
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
   const mine = useMemo(() => model.staff.filter((s) => s.status === 'Active' && isTrainee(s)), [model.staff]);
@@ -112,10 +111,10 @@ export function TraineesPage() {
                   const rem = probationRemark(s);
                   return (
                     <tr key={s.id}>
-                      <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
-                      <td className="min-w-[9rem]"><button className="link text-left font-medium" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button></td>
+                      <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                      <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /></td>
                       <td className="min-w-[10rem]">
-                        {o && model.officeById.has(o.id) ? <button className="link text-left" onClick={() => nav({ page: 'office', id: o.id }, { highlight: s.id })}>{model.label(o)}</button> : o?.name}
+                        <OfficeLink id={o?.id} highlight={s.id} />
                         <div className="text-xs text-muted">{[areaName(o?.areaId), regionName(o?.regionId)].filter(Boolean).join(' · ')}</div>
                       </td>
                       <td className="num whitespace-nowrap">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
@@ -138,7 +137,6 @@ export function TraineesPage() {
           </ul>
         </aside>
       </div>
-      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
     </>
   );
 }

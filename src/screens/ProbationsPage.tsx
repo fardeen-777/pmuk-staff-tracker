@@ -2,9 +2,10 @@
 // Seen by HO HRM, the Hiring admin and the Confirmation admin.
 import { useMemo, useRef, useState } from 'react';
 import * as store from '../data/store';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, Modal, Notice, PageHead, ProgramChip, Stat } from '../components/ui';
 import { RequestDecision, type DecisionMode } from '../components/StaffDialogs';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
 import { FormFiles, formStatus, latest } from '../components/ConfirmForms';
 import { isConfirmAdmin, stepIsMine } from '../data/scope';
@@ -21,15 +22,15 @@ const monthLabel = (ym: string) => new Date(ym + '-01T00:00:00Z').toLocaleDateSt
 const shiftMonth = (ym: string, n: number) => { const d = new Date(ym + '-01T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
 
 export function ProbationsPage() {
-  const { model, nav } = useApp();
+  const { model } = useApp();
   const act = useAction();
   const me = model.me;
   const confirmer = isConfirmAdmin(me);
   const blank = { q: '', regionId: '', from: '', to: '', status: '' as Status, day: '' };
-  const [f, setF] = useState(blank);
-  const [view, setView] = useState<'list' | 'month' | 'records'>('list');
-  const [recStatus, setRecStatus] = useState<RecStatus>('Done');
-  const [month, setMonth] = useState(monthOf(todayYmd()));
+  const [f, setF] = useKeep('probations.f', blank);
+  const [view, setView] = useKeep<'list' | 'month' | 'records'>('probations.view', 'list');
+  const [recStatus, setRecStatus] = useKeep<RecStatus>('probations.status', 'Done');
+  const [month, setMonth] = useKeep('probations.month', monthOf(todayYmd()));
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
   const [bulk, setBulk] = useState<File[] | null>(null);
   const pick = useRef<HTMLInputElement>(null);
@@ -230,13 +231,13 @@ export function ProbationsPage() {
                     {end ? fmtDate(end) : '—'}
                     {dl !== null && <div className={cls('text-xs', dl < 0 ? 'font-medium text-danger' : dl <= 30 ? 'text-warn' : 'text-muted')}>{dl < 0 ? `${-dl} days ago — deadline exceeded` : dl === 0 ? 'today' : `in ${dl} days`}</div>}
                   </td>
-                  <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
+                  <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
                   <td className="min-w-[9rem]">
-                    <span className="font-medium">{s.name}</span> <ProgramChip p={s.program} />
+                    <PersonLink staffRef={s.id} name={s.name} /> <ProgramChip p={s.program} />
                     <div className="text-xs text-muted">{s.designation} · joined {fmtDate(s.joinedOn)} · {s.probationMonths} months</div>
                   </td>
                   <td className="min-w-[9rem]">
-                    {o && model.officeById.has(o.id) ? <button className="link text-left" onClick={() => nav({ page: 'office', id: o.id })}>{o.name}</button> : o?.name}
+                    <OfficeLink id={o?.id} name={o?.name} highlight={s.id} />
                     <div className="text-xs text-muted">{regionName(o?.regionId)}</div>
                   </td>
                   <td className="min-w-[9rem]">

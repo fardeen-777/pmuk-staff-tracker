@@ -6,7 +6,8 @@ import { LeaveDialog, RequestDecision, ResignDialog, TransferDialog, type Decisi
 import { canEditRemarks, canEditRoster, canRestore, canReview, canStartHire, canStartLeave, canStartResign, canStartRoster, canStartTransfer, signsIn } from '../data/scope';
 import { isTrainee, needsProgram } from '../data/designations';
 import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer } from '../data/types';
-import { OfficeComments, PersonTimeline, RemarksDialog } from '../components/OfficeExtras';
+import { OfficeComments, RemarksDialog } from '../components/OfficeExtras';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { cls, fmtDate, fmtDateTime, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
 import { activeLeaveMap, leaveStatus, leaveText, recentTransferIn, remarksWithLeave } from '../lib/leave';
 import { canCancel, isOverdue, myWaitingStep, openRequestMap, pendingByStaff, probationRemark, progress, requestRemark } from '../lib/requests';
@@ -19,7 +20,7 @@ type SortKey = 'seniority' | 'staffId' | 'name' | 'designation' | 'program' | 'j
 type RosterTab = 'active' | 'transferred' | 'removed';
 
 export function OfficePage({ officeId }: { officeId: string }) {
-  const { model, nav, highlight, openBreakdown } = useApp();
+  const { model, nav, highlight, openBreakdown, openTab } = useApp();
   const office = model.officeById.get(officeId);
   if (!office || model.me.role === 'Staff')
     return (
@@ -30,10 +31,10 @@ export function OfficePage({ officeId }: { officeId: string }) {
         <button className="btn mt-4" onClick={() => nav({ page: 'home' })}>{S.backHome}</button>
       </div>
     );
-  return <Roster office={office} highlight={highlight} openBreakdown={openBreakdown} />;
+  return <Roster key={`${highlight ?? ''}:${openTab ?? ''}`} office={office} highlight={highlight} openBreakdown={openBreakdown} openTab={openTab} />;
 }
 
-function Roster({ office, highlight, openBreakdown }: { office: Office; highlight: string | null; openBreakdown: boolean }) {
+function Roster({ office, highlight, openBreakdown, openTab }: { office: Office; highlight: string | null; openBreakdown: boolean; openTab: string | null }) {
   const { model, nav } = useApp();
   const act = useAction();
   const me = model.me;
@@ -44,7 +45,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const hirer = canStartHire(me, office); // new hires: BM / AM / RM for their own office, HR&Admin, HO HRM
   const leaveStarter = canStartLeave(me, office);
   const admin = me.role === 'Admin';
-  const [tab, setTab] = useState<RosterTab>('active');
+  const [tab, setTab] = useState<RosterTab>(openTab === 'removed' || openTab === 'transferred' ? openTab : 'active');
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'seniority', dir: 1 });
   const [form, setForm] = useState<{ mode: 'add' } | { mode: 'edit'; s: Staff } | null>(null);
   const [removing, setRemoving] = useState<Staff | null>(null);
@@ -56,7 +57,6 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
   const [confirmReview, setConfirmReview] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(openBreakdown);
   const [remarking, setRemarking] = useState<Staff | null>(null);
-  const [timeline, setTimeline] = useState<string | null>(null);
   const [undoingT, setUndoingT] = useState<Transfer | null>(null);
 
   const level = OFFICE_LEVEL[office.type];
@@ -194,7 +194,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
             {leaveStatus(l) === 'Upcoming' && 'Upcoming: '}{leaveText(l)} <span className="font-normal">({l.category}, {l.type})</span>
           </button>
         )}
-        {tin && <div className="text-xs text-muted">Transferred in from {tin.fromOfficeName}, {fmtDate(tin.effectiveDate)}</div>}
+        {tin && <div className="text-xs text-muted">Transferred in from <OfficeLink id={tin.fromOfficeId} name={tin.fromOfficeName} />, {fmtDate(tin.effectiveDate)}</div>}
         {(s.remarks || remarker) && (
           <div className="group flex items-start gap-1 text-muted">
             {s.remarks && <span className="min-w-0">{s.remarks}</span>}
@@ -258,7 +258,7 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
             {newHires.map((r) => (
               <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
                 <span className="min-w-0">
-                  <span className="font-mono text-[13px]">{r.staffId}</span> · <strong>{r.name}</strong> · {r.designation} <ProgramChip p={r.program} />
+                  <IdLink staffRef={r.staffRef} staffId={r.staffId} /> · <strong>{r.name}</strong> · {r.designation} <ProgramChip p={r.program} />
                   <span className="text-xs text-muted"> · {r.payload.employment === 'Probation' ? `probation ${r.payload.probationMonths} months` : 'permanent'} · requested by {r.createdBy}, {fmtDate(r.createdAt)} · {progress(r)} validations{isOverdue(r) && <span className="text-danger"> · overdue</span>}</span>
                 </span>
                 <span className="flex gap-1">
@@ -327,8 +327,8 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-xs text-muted"><span className="num">#{i + 1}</span> · <span className="font-mono">{s.staffId}</span></div>
-                    <button className="text-left font-medium hover:underline" onClick={() => setTimeline(s.id)}>{s.name}</button>
+                    <div className="text-xs text-muted"><span className="num">#{i + 1}</span> · <IdLink staffRef={s.id} staffId={s.staffId} /></div>
+                    <div className="font-medium">{s.name}</div>
                     <div className="text-sm">{s.designation || <span className="text-danger">No designation</span>}</div>
                   </div>
                   <ProgramChip p={s.program} need={needs(s)} />
@@ -366,8 +366,8 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
                     title={missing(s) ? S.missingFields : undefined}
                   >
                     <td className="num text-right text-muted">{i + 1}</td>
-                    <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}{!joinedFromId(s.staffId) && <span className="ml-1 font-sans text-[10px] uppercase text-warn" title="Not the 10-digit format">legacy</span>}</td>
-                    <td className="min-w-[10rem] font-medium"><button className="text-left hover:underline" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button></td>
+                    <td className="whitespace-nowrap font-mono text-[13px]"><IdLink staffRef={s.id} staffId={s.staffId} />{!joinedFromId(s.staffId) && <span className="ml-1 font-sans text-[10px] uppercase text-warn" title="Not the 10-digit format">legacy</span>}</td>
+                    <td className="min-w-[10rem] font-medium">{s.name}</td>
                     <td className="min-w-[11rem]">{s.designation || <span className="text-danger">Missing</span>}</td>
                     <td><ProgramChip p={s.program} need={needs(s)} /></td>
                     <td className="min-w-[10rem] max-w-[18rem] break-words"><RemarksCell s={s} /></td>
@@ -391,8 +391,8 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
                 {trainees.map((s, i) => (
                   <tr key={s.id} ref={s.id === highlight ? (el) => (hiRef.current = el) : undefined} className={cls(s.id === highlight && '[&>td]:bg-brand-soft')}>
                     <td className="num text-right text-muted">{i + 1}</td>
-                    <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
-                    <td className="min-w-[10rem] font-medium"><button className="text-left hover:underline" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button></td>
+                    <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                    <td className="min-w-[10rem] font-medium">{s.name}</td>
                     <td className="num whitespace-nowrap text-muted">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
                     <td className="min-w-[10rem] max-w-[20rem] break-words"><RemarksCell s={s} /></td>
                     <td className="sticky right-0 z-[1] bg-surface shadow-[-8px_0_8px_-8px_rgb(0_0_0/0.15)] whitespace-nowrap"><RowActions s={s} /></td>
@@ -421,11 +421,11 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
                     </td>
                   )}
                   <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}</td>
-                  <td className="whitespace-nowrap font-mono text-[13px]">{t.staffId}</td>
-                  <td className="min-w-[9rem] font-medium">{t.name}</td>
+                  <td className="whitespace-nowrap"><IdLink staffRef={t.staffRef} staffId={t.staffId} /></td>
+                  <td className="min-w-[9rem]"><PersonLink staffRef={t.staffRef} name={t.name} /></td>
                   <td className="min-w-[10rem]">{t.fromDesignation}</td>
                   <td>{t.undoneAt ? <span className="chip bg-sunken text-muted" title={`Undone by ${t.undoneBy ?? ''}, ${fmtDateTime(t.undoneAt)}`}>Undone</span> : <span className="chip bg-pme/10 text-pme">Transferred</span>}</td>
-                  <td className="min-w-[10rem]">{t.toOfficeName}</td>
+                  <td className="min-w-[10rem]"><OfficeLink id={t.toOfficeId} name={t.toOfficeName} highlight={t.staffRef} /></td>
                   <td className="min-w-[10rem]">{t.toDesignation === t.fromDesignation ? <span className="text-muted">Same</span> : t.toDesignation}</td>
                   <td className="whitespace-nowrap text-muted">{t.orderRef}</td>
                   <td className="whitespace-nowrap text-muted">{t.createdBy}</td>
@@ -449,12 +449,12 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
             </thead>
             <tbody>
               {removed.map((s) => (
-                <tr key={s.id}>
+                <tr key={s.id} ref={s.id === highlight ? (el) => (hiRef.current = el) : undefined} className={cls(s.id === highlight && '[&>td]:bg-brand-soft')}>
                   {canRestore(me) && office.isActive && (
                     <td className="whitespace-nowrap"><button className="btn btn-sm" onClick={() => setRestoring(s)} aria-label={`Undo removal of ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button></td>
                   )}
-                  <td className="whitespace-nowrap font-mono text-[13px]">{s.staffId}</td>
-                  <td className="min-w-[9rem] font-medium"><button className="text-left hover:underline" onClick={() => setTimeline(s.id)} title="Work history">{s.name}</button></td>
+                  <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                  <td className="min-w-[9rem] font-medium">{s.name}</td>
                   <td className="min-w-[10rem]">{s.designation}</td>
                   <td><ProgramChip p={s.program} /></td>
                   <td className="min-w-[8rem]"><span className="chip bg-danger-soft text-danger">Removed</span> {s.removedReason}{s.removedNote && <div className="text-xs text-muted">{s.removedNote}</div>}</td>
@@ -474,7 +474,6 @@ function Roster({ office, highlight, openBreakdown }: { office: Office; highligh
       {resigning && <ResignDialog staff={resigning} onClose={() => setResigning(null)} />}
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
       {remarking && <RemarksDialog s={remarking} onClose={() => setRemarking(null)} />}
-      {timeline && <PersonTimeline staffRef={timeline} onClose={() => setTimeline(null)} />}
       {undoingT && (
         <Modal
           title={`Undo transfer — ${undoingT.name}?`}

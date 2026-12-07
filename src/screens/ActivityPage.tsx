@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import type { Activity, ActionType } from '../data/types';
@@ -15,7 +15,7 @@ export function ActivityPage() {
   const { model, version } = useApp();
   const act = useAction();
   const admin = model.me.role === 'Admin';
-  const [f, setF] = useState<store.ActivityFilter>({});
+  const [f, setF] = useKeep<store.ActivityFilter>('activity.f', {});
   const [rows, setRows] = useState<Activity[] | null>(null);
   const [limit, setLimit] = useState(PAGE);
   const [users, setUsers] = useState<{ id: string; name: string }[]>([]);

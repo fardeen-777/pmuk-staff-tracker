@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useApp } from '../state';
 import { Icon } from './ui';
 import { RequestDecision, type DecisionMode } from './StaffDialogs';
+import { IdLink, OfficeLink, PersonLink } from './Links';
 import { isHeadOffice } from '../data/scope';
 import type { RequestKind, StaffRequest } from '../data/types';
 import { canCancel, myWaitingStep, progress, requestWhat, STATUS_CHIP, STATUS_LABEL } from '../lib/requests';
@@ -69,9 +70,10 @@ export function RequestRecords({ list, empty, showKind }: { list: StaffRequest[]
                 {anyActs && <td className="whitespace-nowrap">{acts(r)}</td>}
                 <td className="whitespace-nowrap"><span className={cls('chip', STATUS_CHIP[r.status])}>{STATUS_LABEL[r.status]}</span>{r.status === 'Pending' && <div className="text-xs text-muted">{progress(r)} validations</div>}</td>
                 {showKind && <td className="whitespace-nowrap">{r.kind === 'REMOVE' ? 'Removal' : r.kind === 'RESIGN' ? 'Resignation' : r.kind}</td>}
-                <td className="whitespace-nowrap font-mono text-[13px]">{r.staffId}</td>
-                <td className="min-w-[9rem] font-medium">{r.name}<div className="text-xs font-normal text-muted">{r.designation}</div></td>
-                <td className="min-w-[14rem] text-[13px]">{requestWhat(r)}</td>
+                <td className="whitespace-nowrap"><IdLink staffRef={r.staffRef} staffId={r.staffId} /></td>
+                <td className="min-w-[9rem]"><PersonLink staffRef={r.staffRef} name={r.name} /><div className="text-xs font-normal text-muted">{r.designation}</div></td>
+                <td className="min-w-[14rem] text-[13px]">{requestWhat(r)}
+                  <div className="text-xs"><OfficeLink id={r.officeId} highlight={r.staffRef} />{r.toOfficeId && <> <span className="text-muted">→</span> <OfficeLink id={r.toOfficeId} /></>}</div></td>
                 <td className="whitespace-nowrap text-muted">{r.createdBy}<div className="text-xs">{fmtDateTime(r.createdAt)}</div></td>
                 <td className="min-w-[9rem] text-muted">
                   {r.status === 'Undone' ? <>{r.undoneBy}<div className="text-xs">{fmtDate(r.undoneAt)}</div></>

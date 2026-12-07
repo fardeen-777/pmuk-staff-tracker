@@ -76,8 +76,13 @@ interface Toast { id: number; text: ReactNode; kind: 'ok' | 'error' | 'info' }
 interface Ctx {
   model: store.Model;
   route: Route;
-  nav: (r: Route, opts?: { highlight?: string; breakdown?: boolean }) => void;
+  nav: (r: Route, opts?: NavOpts) => void;
   highlight: string | null;
+  /** v2.4.4: office tab to open with (Removed / Transferred out) */
+  openTab: string | null;
+  /** v2.4.4: the person profile window (click a Staff ID anywhere) */
+  profile: string | null;
+  openProfile: (staffRef: string | null) => void;
   openBreakdown: boolean;
   refresh: () => Promise<void>;
   toast: (text: ReactNode, kind?: Toast['kind']) => void;
@@ -118,11 +123,24 @@ export function useAction() {
   );
 }
 
+export interface NavOpts { highlight?: string; breakdown?: boolean; tab?: string }
+
+/** v2.4.4: page filters that survive leaving the page and coming back (per sign-in, this browser tab only). */
+const KEEP = new Map<string, unknown>();
+export function useKeep<T>(key: string, init: T): [T, React.Dispatch<React.SetStateAction<T>>] {
+  const [v, setV] = useState<T>(() => (KEEP.has(key) ? (KEEP.get(key) as T) : init));
+  useEffect(() => { KEEP.set(key, v); }, [key, v]);
+  return [v, setV];
+}
+
 export function AppProvider({ initial, onLogout, children }: { initial: store.Model; onLogout: (msg?: string) => void; children: ReactNode }) {
   // the Permissions switches must be known before the first render, or every button shows until the next refresh
   const [model, setModel] = useState(() => { setPermRows(initial.perms ?? []); return initial; });
   const [route, setRoute] = useState<Route>(() => parseHash(location.hash));
   const [highlight, setHighlight] = useState<string | null>(null);
+  const [openTab, setOpenTab] = useState<string | null>(null);
+  const [profile, openProfile] = useState<string | null>(null);
+  useState(() => { KEEP.clear(); return 0; }); // a new sign-in starts with clean filters
   const [openBreakdown, setOpenBreakdown] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [liveActivity, setLive] = useState<Activity[]>([]);
@@ -171,8 +189,10 @@ export function AppProvider({ initial, onLogout, children }: { initial: store.Mo
     [refresh, onLogout, model.me.role],
   );
 
-  const nav = useCallback((r: Route, opts?: { highlight?: string; breakdown?: boolean }) => {
+  const nav = useCallback((r: Route, opts?: NavOpts) => {
     setHighlight(opts?.highlight ?? null);
+    setOpenTab(opts?.tab ?? null);
+    openProfile(null);
     setOpenBreakdown(!!opts?.breakdown);
     const h = toHash(r);
     try {
@@ -186,10 +206,10 @@ export function AppProvider({ initial, onLogout, children }: { initial: store.Mo
 
   const value = useMemo<Ctx>(
     () => ({
-      model, route, nav, highlight, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version,
+      model, route, nav, highlight, openTab, profile, openProfile, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version,
       logout: () => onLogout(),
     }),
-    [model, route, nav, highlight, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version, onLogout],
+    [model, route, nav, highlight, openTab, profile, openBreakdown, refresh, toast, toasts, dismissToast, summaryFilter, setSummaryFilter, liveActivity, version, onLogout],
   );
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

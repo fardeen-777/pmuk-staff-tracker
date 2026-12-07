@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { LeaveDialog, LeaveStatusChip, RequestDecision } from '../components/StaffDialogs';
 import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
 import { LEAVE_CATEGORIES, LEAVE_TYPES, type Leave, type StaffRequest } from '../data/types';
@@ -14,9 +15,9 @@ type StatusFilter = '' | LeaveStatus;
 export function LeavePage() {
   const { model } = useApp();
   const act = useAction();
-  const [f, setF] = useState({ status: '' as StatusFilter, regionId: '', areaId: '', officeId: '', category: '', type: '', from: '', to: '', q: '' });
+  const [f, setF] = useKeep('leave.f', { status: '' as StatusFilter, regionId: '', areaId: '', officeId: '', category: '', type: '', from: '', to: '', q: '' });
   const [open, setOpen] = useState<Leave | null>(null);
-  const [status, setStatus] = useState<RecStatus>('Done');
+  const [status, setStatus] = useKeep<RecStatus>('leave.status', 'Done');
   const [undoing, setUndoing] = useState<StaffRequest | null>(null);
   const admin = model.me.role === 'Admin';
   /** The latest finished request behind each leave (recorded or changed through the tracker since v2.4): Undo reverses it. */
@@ -179,10 +180,10 @@ export function LeavePage() {
                     </td>
                   )}
                   <td><LeaveStatusChip l={l} /></td>
-                  <td className="whitespace-nowrap font-mono text-[13px]">{l.staffId}</td>
-                  <td className="min-w-[9rem] font-medium"><button className="link text-left">{l.name}</button></td>
+                  <td className="whitespace-nowrap" onClick={(e) => e.stopPropagation()}><IdLink staffRef={l.staffRef} staffId={l.staffId} /></td>
+                  <td className="min-w-[9rem]" onClick={(e) => e.stopPropagation()}><PersonLink staffRef={l.staffRef} name={l.name} /></td>
                   <td className="min-w-[10rem]">{l.designation} <ProgramChip p={l.program} /></td>
-                  <td className="min-w-[9rem]">{l.officeName}{nowAt && nowAt.id !== l.officeId && <div className="text-xs text-muted">Now at {model.label(nowAt)}</div>}</td>
+                  <td className="min-w-[9rem]" onClick={(e) => e.stopPropagation()}><OfficeLink id={l.officeId} name={l.officeName} highlight={l.staffRef} />{nowAt && nowAt.id !== l.officeId && <div className="text-xs text-muted">Now at <OfficeLink id={nowAt.id} highlight={l.staffRef} /></div>}</td>
                   <td className="whitespace-nowrap">{fmtDate(l.from)}</td>
                   <td className="whitespace-nowrap">{fmtDate(l.to)}</td>
                   <td className="num text-right">{leaveDays(l)}</td>

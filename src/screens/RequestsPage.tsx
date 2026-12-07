@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useAction, useApp } from '../state';
+import { useAction, useApp, useKeep } from '../state';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
 import { RequestDecision, type DecisionMode } from '../components/StaffDialogs';
 import { stepIsMine } from '../data/scope';
@@ -16,15 +17,15 @@ const STEP_ICON: Record<RequestStep['status'], string> = { Waiting: '…', Appro
 
 /** New hires, transfers, resignations and removals: waiting for me, everything open, and finished ones. */
 export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
-  const { model, nav } = useApp();
+  const { model } = useApp();
   const act = useAction();
   const me = model.me;
   const admin = me.role === 'Admin';
   const mine = useMemo(() => waitingForMe(me, model.requests), [me, model.requests]);
-  const [view, setView] = useState<View>(mine.length ? 'mine' : 'open');
-  const [kind, setKind] = useState<RequestKind | ''>(initialKind ?? '');
-  const [regionId, setRegion] = useState('');
-  const [q, setQ] = useState('');
+  const [view, setView] = useKeep<View>('requests.view', mine.length ? 'mine' : 'open');
+  const [kind, setKind] = useKeep<RequestKind | ''>('requests.kind', initialKind ?? '');
+  const [regionId, setRegion] = useKeep('requests.region', '');
+  const [q, setQ] = useKeep('requests.q', '');
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
 
   const base = view === 'mine' ? mine : view === 'open' ? model.requests.filter((r) => r.status === 'Pending') : model.requests.filter((r) => r.status !== 'Pending');
@@ -92,7 +93,6 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
       <div className="space-y-2">
         {rows.map((r) => {
           const myStep = myWaitingStep(me, r);
-          const staffNow = r.staffRef ? model.staff.find((s) => s.id === r.staffRef) : undefined;
           return (
             <article key={r.id} className={cls('panel p-3', myStep || (admin && r.status === 'Pending') ? 'border-warn/50' : '')}>
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -101,13 +101,12 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
                     <span className={cls('chip', KIND_CHIP[r.kind])}>{KIND_LABEL[r.kind]}</span>
                     <span className={cls('chip', STATUS_CHIP[r.status])}>{STATUS_LABEL[r.status]}</span>
                     {isOverdue(r) && <span className="chip bg-danger text-white">Overdue</span>}
-                    <span className="font-mono text-[13px]">{r.staffId}</span>
-                    {staffNow && model.officeById.has(staffNow.officeId)
-                      ? <button className="link font-semibold" onClick={() => nav({ page: 'office', id: staffNow.officeId }, { highlight: staffNow.id })}>{r.name}</button>
-                      : <strong>{r.name}</strong>}
+                    <IdLink staffRef={r.staffRef} staffId={r.staffId} />
+                    <PersonLink staffRef={r.staffRef} name={r.name} className="font-semibold" />
                     <span className="text-sm text-muted">{r.designation}</span> <ProgramChip p={r.program} />
                   </div>
                   <p className="mt-1 text-sm">{requestWhat(r)}</p>
+                  <p className="text-xs"><OfficeLink id={r.officeId} highlight={r.staffRef} />{r.toOfficeId && <> <span className="text-muted">→</span> <OfficeLink id={r.toOfficeId} /></>}</p>
                   <p className="text-xs text-muted">Started by {r.createdBy} · {fmtDateTime(r.createdAt)}
                     {r.decidedBy && r.status !== 'Pending' && <> · {STATUS_LABEL[r.status].toLowerCase()} by {r.decidedBy}, {fmtDateTime(r.decidedAt!)}</>}
                     {r.undoneBy && <> · undone by {r.undoneBy}, {fmtDateTime(r.undoneAt!)}</>}
