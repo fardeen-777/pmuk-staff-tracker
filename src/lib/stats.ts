@@ -2,24 +2,28 @@ import type { Model } from '../data/store';
 import type { Office, Staff } from '../data/types';
 import { lastTouch, ymdOf } from './util';
 
-/** Designation groups inside PME / PMF (v2.4.2). Everything tagged that is not BM / AM / RM counts as "CM & Loan"
- *  (Community Managers, ABM (Loan) and the recovery designations). */
-export type Grp = 'BM' | 'AM' | 'RM' | 'CM';
-export const GRPS: Grp[] = ['BM', 'AM', 'RM', 'CM'];
-export const GRP_LABEL: Record<Grp, string> = { BM: 'BM', AM: 'AM', RM: 'RM', CM: 'CM & Loan' };
-export const GRP_NAME: Record<Grp, string> = { BM: 'Branch Managers', AM: 'Area Managers', RM: 'Regional Managers', CM: 'CM & Loan' };
+/** Designation groups inside PME / PMF (v2.4.2; Recovery split out in v2.4.6). Every designation with "Recovery" in its name
+ *  is Recovery; everything else tagged that is not BM / AM / RM counts as "CM & Loan" (Community Managers, ABM (Loan)). */
+export type Grp = 'BM' | 'AM' | 'RM' | 'CM' | 'REC';
+export const GRPS: Grp[] = ['BM', 'AM', 'RM', 'CM', 'REC'];
+export const GRP_LABEL: Record<Grp, string> = { BM: 'BM', AM: 'AM', RM: 'RM', CM: 'CM & Loan', REC: 'Recovery' };
+export const GRP_NAME: Record<Grp, string> = { BM: 'Branch Managers', AM: 'Area Managers', RM: 'Regional Managers', CM: 'CM & Loan', REC: 'Recovery' };
 export function grpOf(designation: string): Grp {
+  if (/Recovery/i.test(designation)) return 'REC';
   if (/Regional Manager/i.test(designation)) return 'RM';
   if (/Area Manager/i.test(designation)) return 'AM';
   if (designation === 'Branch Manager') return 'BM';
   return 'CM';
 }
-const g0 = (): Record<Grp, number> => ({ BM: 0, AM: 0, RM: 0, CM: 0 });
+const g0 = (): Record<Grp, number> => ({ BM: 0, AM: 0, RM: 0, CM: 0, REC: 0 });
+/** v2.4.6: ABM (Accounts) (incl. "ABM (Acc) Inc. CM-1") and Office Assistants, for the Home box. */
+export const isAccounts = (d: string) => /\(Accounts\)|\(Acc\)/i.test(d);
+export const isOA = (d: string) => d === 'Office Assistant';
 
 /** v2.4: total = staff without trainees (trainees never count as staff); common = staff with no PME / PMF tag,
  *  shown as "Others (Accounts & OA)". pmeBy / pmfBy split PME and PMF by designation group. */
-export interface Counts { total: number; pme: number; pmf: number; common: number; missing: number; trainee: number; pmeBy: Record<Grp, number>; pmfBy: Record<Grp, number> }
-export const zero = (): Counts => ({ total: 0, pme: 0, pmf: 0, common: 0, missing: 0, trainee: 0, pmeBy: g0(), pmfBy: g0() });
+export interface Counts { total: number; pme: number; pmf: number; common: number; missing: number; trainee: number; pmeBy: Record<Grp, number>; pmfBy: Record<Grp, number>; acc: number; oa: number }
+export const zero = (): Counts => ({ total: 0, pme: 0, pmf: 0, common: 0, missing: 0, trainee: 0, pmeBy: g0(), pmfBy: g0(), acc: 0, oa: 0 });
 
 export function addTo(c: Counts, s: Staff) {
   if (s.designation === 'Trainee') { c.trainee++; return; }
@@ -27,6 +31,8 @@ export function addTo(c: Counts, s: Staff) {
   if (s.program === 'PME') { c.pme++; c.pmeBy[grpOf(s.designation)]++; }
   else if (s.program === 'PMF') { c.pmf++; c.pmfBy[grpOf(s.designation)]++; }
   else c.common++;
+  if (isAccounts(s.designation)) c.acc++;
+  else if (isOA(s.designation)) c.oa++;
   if (!s.designation) c.missing++;
 }
 
@@ -44,7 +50,7 @@ export function countsByOffice(m: Model): Map<string, Counts> {
 export function sum(list: Counts[]): Counts {
   const t = zero();
   list.forEach((c) => {
-    t.total += c.total; t.pme += c.pme; t.pmf += c.pmf; t.common += c.common; t.missing += c.missing; t.trainee += c.trainee;
+    t.total += c.total; t.pme += c.pme; t.pmf += c.pmf; t.common += c.common; t.missing += c.missing; t.trainee += c.trainee; t.acc += c.acc; t.oa += c.oa;
     for (const g of GRPS) { t.pmeBy[g] += c.pmeBy[g]; t.pmfBy[g] += c.pmfBy[g]; }
   });
   return t;

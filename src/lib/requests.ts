@@ -4,11 +4,11 @@ import type { Actor, RequestKind, RequestStatus, Staff, StaffRequest } from '../
 import { fmtDate, todayYmd } from './util';
 
 export const KIND_LABEL: Record<RequestKind, string> = {
-  HIRE: 'New hire', TRANSFER: 'Transfer', RESIGN: 'Resignation', REMOVE: 'Removal', LEAVE: 'Leave', CONFIRM: 'Confirmation', STAFFID: 'Staff ID change',
+  HIRE: 'New hire', TRANSFER: 'Transfer', RESIGN: 'Resignation', REMOVE: 'Removal', LEAVE: 'Leave', CONFIRM: 'Confirmation', STAFFID: 'Staff ID change', REJOIN: 'Rejoin',
 };
 export const KIND_CHIP: Record<RequestKind, string> = {
   HIRE: 'bg-ok/10 text-ok', TRANSFER: 'bg-pme/10 text-pme', RESIGN: 'bg-danger-soft text-danger', REMOVE: 'bg-warn-soft text-warn',
-  LEAVE: 'bg-sunken text-ink', CONFIRM: 'bg-brand-soft text-brand', STAFFID: 'bg-warn-soft text-warn',
+  LEAVE: 'bg-sunken text-ink', CONFIRM: 'bg-brand-soft text-brand', STAFFID: 'bg-warn-soft text-warn', REJOIN: 'bg-ok/10 text-ok',
 };
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   Pending: 'Waiting', Scheduled: 'Scheduled', Approved: 'Done', Rejected: 'Rejected', Cancelled: 'Cancelled', Undone: 'Undone',
@@ -70,11 +70,19 @@ export function requestRemark(r: StaffRequest): string {
 }
 
 /** One line: what the request does. */
+/** v2.4.6: "Temporary · Personal — note" for a resignation. */
+export function resignReason(r: StaffRequest): string {
+  const t = r.payload.resignType === 'Temporary' ? 'Temporary · ' : '';
+  const k = r.payload.reasonType || 'Others';
+  return t + k + (r.payload.reason ? ` — ${r.payload.reason}` : '');
+}
+
 export function requestWhat(r: StaffRequest): string {
   switch (r.kind) {
     case 'TRANSFER': return `${r.officeName} → ${r.toOfficeName}${r.payload.toDesignation && r.payload.toDesignation !== r.payload.fromDesignation ? ` as ${r.payload.toDesignation}` : ''} · ${r.status === 'Approved' ? 'effective' : r.status === 'Scheduled' ? 'takes effect' : r.payload.effectiveDate ? 'suggested' : 'applied'} ${fmtDate(r.status === 'Approved' || r.payload.effectiveDate ? r.payload.effectiveDate : r.payload.appliedOn)}`;
     case 'STAFFID': return `${r.officeName} · Staff ID ${r.payload.from} → ${r.payload.to}`;
-    case 'RESIGN': return `${r.officeName}${r.payload.appliedOn ? ` · applied ${fmtDate(r.payload.appliedOn)}` : ''}${r.payload.effectiveOn ? ` · ${r.status === 'Scheduled' ? 'takes effect' : 'leaves'} ${fmtDate(r.payload.effectiveOn)}` : r.payload.suggestedOn ? ` · suggested last day ${fmtDate(r.payload.suggestedOn)}` : ''} · ${r.payload.reason ?? ''}`;
+    case 'REJOIN': return `${r.toOfficeName ? `${r.officeName} → ${r.toOfficeName}` : r.officeName}${r.payload.designation && r.payload.designation !== r.designation ? ` as ${r.payload.designation}` : ''} · rejoins ${fmtDate(r.payload.date)}`;
+    case 'RESIGN': return `${r.officeName}${r.payload.appliedOn ? ` · applied ${fmtDate(r.payload.appliedOn)}` : ''}${r.payload.effectiveOn ? ` · ${r.status === 'Scheduled' ? 'takes effect' : 'leaves'} ${fmtDate(r.payload.effectiveOn)}` : r.payload.suggestedOn ? ` · suggested last day ${fmtDate(r.payload.suggestedOn)}` : ''} · ${resignReason(r)}`;
     case 'REMOVE': return `${r.officeName} · ${r.payload.reason}${r.payload.note ? ` — ${r.payload.note}` : ''} · effective ${fmtDate(r.payload.date)}`;
     case 'LEAVE': return `${r.officeName} · ${r.payload.category} (${r.payload.type}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
     case 'CONFIRM': return `${r.officeName} · probation ends ${fmtDate(r.payload.probationEnd)}${r.payload.newDesignation ? ` · confirmed as ${r.payload.newDesignation}${r.payload.newProgram ? ` (${r.payload.newProgram})` : ''}` : ` · form due ${fmtDate(r.payload.formDue)}`}`;

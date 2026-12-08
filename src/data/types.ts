@@ -118,7 +118,9 @@ export interface Leave {
 }
 
 // ---------------------------------------------------------------- requests (v2.2)
-export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID';
+export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID' | 'REJOIN';
+/** v2.4.6: removal reason used for a temporary resignation (the person can rejoin). */
+export const TEMP_RESIGNED = 'Temporarily resigned';
 /** A step's role: a login role, or an HO admin category (HO_HIRING, HO_TRANSFER, HO_RESIGN, HO_CONFIRM). */
 export type StepRole = Role | `HO_${HoRole}`;
 /** Scheduled (v2.4.3): validated, waits for its effective date. */

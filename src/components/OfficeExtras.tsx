@@ -169,9 +169,11 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
   for (const l of model.leaves.filter((x) => x.staffRef === s.id))
     ev.push({ date: l.from, title: `${l.category} (${l.type})`, detail: `${fmtDate(l.from)} – ${fmtDate(l.to)} · ${leaveDays(l)} days${l.note ? ` · ${l.note}` : ''}`, tone: 'bg-warn', status: l.cancelled ? 'Cancelled' : leaveStatus(l) === 'On leave now' ? 'Now' : undefined });
   for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind !== 'LEAVE' && x.kind !== 'TRANSFER' && x.kind !== 'STAFFID')) {
-    const when = (r.kind === 'RESIGN' ? r.payload.effectiveOn || r.payload.appliedOn : r.kind === 'REMOVE' ? r.payload.date : null) || (r.decidedAt ?? r.createdAt).slice(0, 10);
-    const title = r.kind === 'CONFIRM' ? (r.status === 'Approved' ? `Confirmed${r.payload.newDesignation ? ` as ${r.payload.newDesignation}` : ''}` : 'Confirmation') : r.kind === 'RESIGN' ? 'Resignation' : r.kind === 'REMOVE' ? `Removed (${r.payload.reason})` : 'Hired';
-    const detail = r.kind === 'RESIGN' ? [r.payload.appliedOn && `applied ${fmtDate(r.payload.appliedOn)}`, r.payload.effectiveOn && `last day ${fmtDate(r.payload.effectiveOn)}`, r.payload.reason].filter(Boolean).join(' · ')
+    const when = (r.kind === 'RESIGN' ? r.payload.effectiveOn || r.payload.appliedOn : r.kind === 'REMOVE' || r.kind === 'REJOIN' ? r.payload.date : null) || (r.decidedAt ?? r.createdAt).slice(0, 10);
+    const title = r.kind === 'CONFIRM' ? (r.status === 'Approved' ? `Confirmed${r.payload.newDesignation ? ` as ${r.payload.newDesignation}` : ''}` : 'Confirmation')
+      : r.kind === 'RESIGN' ? (r.payload.resignType === 'Temporary' ? 'Temporary resignation' : 'Resignation') : r.kind === 'REMOVE' ? `Removed (${r.payload.reason})`
+      : r.kind === 'REJOIN' ? `Rejoined${r.toOfficeName ? ` at ${r.toOfficeName}` : ''}` : 'Hired';
+    const detail = r.kind === 'RESIGN' ? [r.payload.appliedOn && `applied ${fmtDate(r.payload.appliedOn)}`, r.payload.effectiveOn && `last day ${fmtDate(r.payload.effectiveOn)}`, (r.payload.reasonType || 'Others') + (r.payload.reason ? ` — ${r.payload.reason}` : '')].filter(Boolean).join(' · ')
       : r.kind === 'CONFIRM' ? `probation ended ${fmtDate(r.payload.probationEnd)}` : r.officeName;
     ev.push({ date: when, title, detail, tone: r.kind === 'RESIGN' || r.kind === 'REMOVE' ? 'bg-danger' : 'bg-brand', status: r.status === 'Approved' ? undefined : STATUS_LABEL[r.status] });
   }
@@ -203,7 +205,7 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
             <dd>
               <OfficeLink id={s.officeId} highlight={s.id} tab={s.status === 'Active' ? undefined : 'removed'} className="font-medium" />
               <span className="text-muted">{[area, region].filter(Boolean).map((x) => ` · ${x}`).join('')}</span>
-              {s.status === 'Removed' && <div className="text-danger">Left: {s.removedReason}{s.removedOn && `, ${fmtDate(s.removedOn)}`}</div>}
+              {s.status === 'Removed' && <div className={s.removedReason === 'Temporarily resigned' ? 'text-warn' : 'text-danger'}>{s.removedReason === 'Temporarily resigned' ? 'Temporarily resigned' : `Left: ${s.removedReason}`}{s.removedOn && `, ${fmtDate(s.removedOn)}`}{s.removedNote && ` · ${s.removedNote}`}</div>}
             </dd>
             <dt className="text-muted">Leave</dt>
             <dd>{lv ? <span className={leaveStatus(lv) === 'On leave now' ? 'font-medium text-warn' : 'text-pme'}>{leaveStatus(lv) === 'Upcoming' ? 'Upcoming: ' : ''}{leaveText(lv)} <span className="font-normal text-muted">({lv.category}, {lv.type})</span></span> : <span className="text-muted">Not on leave</span>}</dd>

@@ -121,7 +121,7 @@ create index on app.leaves (staff_ref);
 -- steps: who has to validate, e.g. [{role:'HRA', scope:<region id>, label, status:'Waiting'|'Approved'|'Rejected'|'Superseded', by, at, note}]
 create table app.requests (
   id uuid primary key default gen_random_uuid(),
-  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID')),
+  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN')),
   -- v2.4.3: Scheduled = validated, waits for its effective date (transfers and resignations dated in the future)
   status text not null default 'Pending' constraint requests_status_check check (status in ('Pending', 'Scheduled', 'Approved', 'Rejected', 'Cancelled', 'Undone')),
   staff_ref uuid, staff_id text not null, name text not null, designation text not null default '', program text not null default '',
@@ -584,6 +584,8 @@ begin
         'author', c.author_label, 'authorRole', c.author_role, 'createdAt', app.iso(c.created_at), 'editedAt', app.iso(c.edited_at)) order by c.created_at desc)
       from app.office_comments c where not c.deleted and c.office_id in (select id from _scope_offices)), '[]'),
     'commentSeen', coalesce((select jsonb_object_agg(cs.office_id, app.iso(cs.seen_at)) from app.comment_seen cs where cs.user_id = a.user_id), '{}'),
+    'tempResignTotals', coalesce((select jsonb_object_agg(x.name, x.n) from (select g.name, count(*) n from app.staff s join app.offices o on o.id = s.office_id
+      join app.regions g on g.id = o.region_id where s.status = 'Removed' and s.removed_reason = 'Temporarily resigned' group by g.name) x), '{}'),
     'traineeTotals', coalesce((select jsonb_object_agg(x.name, x.n) from (select g.name, count(*) n from app.staff s join app.offices o on o.id = s.office_id
       join app.regions g on g.id = o.region_id where s.status = 'Active' and s.designation = 'Trainee' group by g.name) x), '{}'),
     'notices', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'createdAt', app.iso(n.created_at), 'requestId', n.request_id, 'text', n.text,
@@ -1010,7 +1012,7 @@ create function app.chain(p_kind text, o app.offices) returns jsonb language sql
       ('HIRE', 'HRA', 1), ('HIRE', 'HO_HIRING', 2), ('HIRE', 'Admin', 3),
       ('LEAVE', 'HRA', 1),
       ('CONFIRM', 'HO_CONFIRM', 1), ('CONFIRM', 'Admin', 2),
-      ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1)) x(kind, role, n)
+      ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1), ('REJOIN', 'Admin', 1)) x(kind, role, n)
     where x.kind = p_kind
       and (p_kind = 'CONFIRM' or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
   )
@@ -1073,11 +1075,13 @@ create function app.req_text(r app.requests) returns text language sql stable as
     when 'HIRE' then 'new hire ' || r.name || ' (' || r.staff_id || '), ' || r.designation || ' at ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     when 'TRANSFER' then 'transfer of ' || r.name || ' (' || r.staff_id || ') from ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' to ' || coalesce((select app.label(o) from app.offices o where o.id = r.to_office_id), '')
-    when 'RESIGN' then 'resignation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
+    when 'RESIGN' then case when r.payload->>'resignType' = 'Temporary' then 'temporary ' else '' end || 'resignation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     when 'LEAVE' then lower(coalesce(r.payload->>'category', 'leave')) || ' (' || coalesce(r.payload->>'type', '') || ') for ' || r.name || ' (' || r.staff_id || '), '
       || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '') || ': ' || app.fmt_date((r.payload->>'from')::date) || ' to ' || app.fmt_date((r.payload->>'to')::date)
     when 'CONFIRM' then 'confirmation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' — probation ends ' || app.fmt_date((r.payload->>'probationEnd')::date)
+    when 'REJOIN' then 'rejoining of ' || r.name || ' (' || r.staff_id || ') at ' || coalesce((select app.label(o) from app.offices o where o.id = coalesce(r.to_office_id, r.office_id)), '')
+      || ' from ' || app.fmt_date((r.payload->>'date')::date)
     when 'STAFFID' then 'Staff ID change for ' || r.name || ': ' || coalesce(r.payload->>'from', '') || ' → ' || coalesce(r.payload->>'to', '')
       || ', ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     else 'removal of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
@@ -1143,6 +1147,32 @@ begin
   where id = r.id returning * into r;
   perform app.notify_all(r, 'HO HRM did this directly: ' || app.req_text(r) || '.', a);
   return r;
+end $$;
+
+/** v2.4.6: resignation type and reason. Temporary resignations leave the roster as "Temporarily resigned" and can rejoin. */
+create function app.resign_reason(p jsonb) returns text language sql immutable as $$
+  select case when p->>'resignType' = 'Temporary' then 'Temporarily resigned' else 'Resigned' end $$;
+create function app.resign_note(p jsonb) returns text language sql immutable as $$
+  select coalesce(nullif(p->>'reasonType', ''), 'Others') || coalesce(' — ' || nullif(btrim(p->>'reason'), ''), '') $$;
+
+/** v2.4.6: bring a temporarily resigned person back (same office or another, same or another designation). */
+create function app.do_rejoin(a app.actor, cur app.staff, t app.offices, d text, dt date) returns jsonb language plpgsql as $$
+declare f app.offices; tr app.transfers; out jsonb;
+begin
+  select * into f from app.offices where id = cur.office_id;
+  out := jsonb_build_object('prevNote', cur.removed_note, 'prevDate', cur.removed_on, 'prevDesignation', cur.designation, 'fromOfficeId', f.id);
+  update app.staff set status = 'Active', removed_reason = null, removed_note = null, removed_on = null, removed_by = null,
+    updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  perform app.stamp(f.id, a);
+  perform app.log(a, 'RESTORE', f, cur, '[]', 'Rejoined on ' || app.fmt_date(dt) || ' after a temporary resignation. Login works again.');
+  if t.id <> f.id then
+    tr := app.do_transfer(a, cur, f, t, jsonb_build_object('toDesignation', d, 'fromDesignation', cur.designation, 'effectiveDate', dt, 'note', 'On rejoining'));
+    out := out || jsonb_build_object('transferId', tr.id);
+  elsif d <> cur.designation then
+    update app.staff set designation = d, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+    perform app.log(a, 'EDIT', f, cur, jsonb_build_array(jsonb_build_object('field', 'Designation', 'from', out->>'prevDesignation', 'to', d)), 'On rejoining.');
+  end if;
+  return out;
 end $$;
 
 /** v2.4.3: a Staff ID may belong to one active person only. */
@@ -1214,7 +1244,7 @@ begin
         res := tr.id::text;
       else
         eff := (x.payload->>'effectiveOn')::date;
-        cur := app.do_remove(a, cur, 'Resigned', x.payload->>'reason', eff);
+        cur := app.do_remove(a, cur, app.resign_reason(x.payload), app.resign_note(x.payload), eff);
         res := cur.id::text;
       end if;
       update app.requests set status = 'Approved', result_ref = res where id = x.id returning * into x;
@@ -1254,7 +1284,7 @@ begin
   update app.staff set status = 'Removed', removed_reason = p_reason, removed_note = nullif(p_note, ''), removed_on = p_date,
     removed_by = app.actor_label(a), updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
   perform app.stamp(o.id, a);
-  perform app.log(a, case when p_reason = 'Resigned' then 'RESIGN' else 'REMOVE' end, o, cur, '[]',
+  perform app.log(a, case when p_reason in ('Resigned', 'Temporarily resigned') then 'RESIGN' else 'REMOVE' end, o, cur, '[]',
     p_reason || case when coalesce(p_note, '') <> '' then ' — ' || p_note else '' end || ', effective ' || app.fmt_date(p_date) || '. Login stopped.');
   return cur;
 end $$;
@@ -1417,8 +1447,13 @@ create function public.api_apply_resignation(p_token text, p_input jsonb) return
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); st app.staff; o app.offices; r app.requests; tr text; p jsonb;
   rs text := btrim(coalesce(p_input->>'reason', '')); ap date; eff date;
+  rt text := coalesce(nullif(p_input->>'reasonType', ''), case when btrim(coalesce(p_input->>'reason', '')) <> '' then 'Others' end);
+  ty text := coalesce(nullif(p_input->>'resignType', ''), 'Normal');
 begin
-  if rs = '' then perform app.fail('Write the reason for the resignation.'); end if;
+  -- v2.4.6: type (normal / temporary) and reason (personal / financial irregularities / others, with a note)
+  if ty not in ('Normal', 'Temporary') then perform app.fail('Choose normal or temporary resignation.'); end if;
+  if rt is null or rt not in ('Personal', 'Financial irregularities', 'Others') then perform app.fail('Choose the reason.'); end if;
+  if rt = 'Others' and rs = '' then perform app.fail('Write the reason (needed for "Others").'); end if;
   if a.role <> 'Admin' and coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
   ap := nullif(p_input->>'appliedOn', '')::date;
   if ap > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('The application date cannot be in the future.'); end if;
@@ -1433,7 +1468,8 @@ begin
     perform app.fail(app.start_rule(case when tr in ('BM', 'AM', 'RM') then 'RESIGN_MGR' else 'RESIGN' end));
   end if;
   perform app.check_open(st.id);
-  p := jsonb_build_object('reason', rs, 'appliedOn', ap, 'suggestedOn', nullif(p_input->>'suggestedOn', ''));
+  p := jsonb_build_object('reason', rs, 'reasonType', rt, 'resignType', ty, 'appliedOn', ap, 'suggestedOn', nullif(p_input->>'suggestedOn', ''));
+  if nullif(p_input->>'suggestedOn', '')::date < ap then perform app.fail('The effective date cannot be before the application date.'); end if;
   r := app.new_request(a, 'RESIGN', st, o, null, p, app.chain('RESIGN', o));
   if a.role = 'Admin' then
     if coalesce(p_input->>'effectiveOn', '') = '' then perform app.fail('Choose the date the person leaves (last working day).'); end if;
@@ -1444,12 +1480,47 @@ begin
       r := app.schedule(a, r, '', eff);
       return jsonb_build_object('applied', false, 'scheduled', true, 'requestId', r.id);
     end if;
-    st := app.do_remove(a, st, 'Resigned', rs, eff);
+    st := app.do_remove(a, st, app.resign_reason(r.payload), app.resign_note(r.payload), eff);
     perform app.record_direct(a, r, st.id::text);
     return jsonb_build_object('applied', true, 'requestId', r.id);
   end if;
   perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ' (applied ' || app.fmt_date(ap) || ').', a);
-  perform app.log(a, 'REQUEST', o, st, '[]', 'Resignation applied on ' || app.fmt_date(ap) || ' · ' || rs || '.', r.id::text);
+  perform app.log(a, 'REQUEST', o, st, '[]', case when ty = 'Temporary' then 'Temporary resignation' else 'Resignation' end || ' applied on ' || app.fmt_date(ap) || ' · ' || app.resign_note(p) || '.', r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
+end $$;
+
+/** v2.4.6: rejoin after a temporary resignation. HO HRM: at once. HR&Admin (own Region) and HO Users: request → HO HRM. */
+create function public.api_rejoin(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.offices; r app.requests; d text; dt date; x jsonb;
+begin
+  select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  if cur.status <> 'Removed' or cur.removed_reason <> 'Temporarily resigned' then perform app.fail(cur.name || ' is not temporarily resigned.'); end if;
+  select * into f from app.offices where id = cur.office_id;
+  select * into t from app.offices where id = coalesce(nullif(p_input->>'toOfficeId', ''), cur.office_id);
+  if t.id is null then perform app.fail('Office not found.'); end if;
+  if not t.is_active then perform app.fail('That office is closed.'); end if;
+  d := coalesce(nullif(p_input->>'designation', ''), cur.designation);
+  if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list. Choose the designation.'); end if;
+  dt := coalesce(nullif(p_input->>'date', '')::date, app.today());
+  if dt > app.today() then perform app.fail('The rejoining date cannot be in the future.'); end if;
+  if dt < cur.removed_on then perform app.fail('The rejoining date cannot be before the resignation (' || app.fmt_date(cur.removed_on) || ').'); end if;
+  if a.role not in ('Admin', 'HO') and not (a.role = 'HRA' and (app.can_view(a, f) or app.can_view(a, t))) then
+    perform app.fail('Only HO HRM, HO Users and HR&Admin can rejoin someone.');
+  end if;
+  if exists (select 1 from app.requests where kind = 'REJOIN' and status = 'Pending' and staff_ref = cur.id) then
+    perform app.fail('A rejoining request for ' || cur.name || ' is already waiting.');
+  end if;
+  r := app.new_request(a, 'REJOIN', cur, f, case when t.id <> f.id then t end, jsonb_build_object('designation', d, 'date', dt), app.chain('REJOIN', f));
+  if a.role = 'Admin' then
+    x := app.do_rejoin(a, cur, t, d, dt);
+    update app.requests set payload = payload || x where id = r.id returning * into r;
+    perform app.record_direct(a, r, cur.id::text);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
+  end if;
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '.', a);
+  perform app.log(a, 'REQUEST', f, cur, '[]', 'Rejoining requested: ' || app.req_text(r) || '.', r.id::text);
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
@@ -1472,8 +1543,8 @@ begin
     update app.requests set staff_ref = s.id where id = r.id;
   else
     select * into cur from app.staff where id = r.staff_ref for update;
-    if cur.id is null or cur.status <> 'Active' then perform app.fail(r.name || ' is no longer on the active roster. Reject or cancel this request.'); end if;
-    if cur.office_id <> r.office_id and r.kind not in ('CONFIRM', 'STAFFID') then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
+    if cur.id is null or (cur.status <> 'Active' and r.kind <> 'REJOIN') then perform app.fail(r.name || ' is no longer on the active roster. Reject or cancel this request.'); end if;
+    if cur.office_id <> r.office_id and r.kind not in ('CONFIRM', 'STAFFID', 'REJOIN') then perform app.fail(r.name || ' has moved since this request. Reject or cancel it.'); end if;
     if r.kind = 'STAFFID' then
       if cur.staff_id <> r.payload->>'from' then perform app.fail('The Staff ID of ' || r.name || ' has changed since this request (now ' || cur.staff_id || '). Reject it.'); end if;
       perform app.check_staff_id(r.payload->>'to', cur.id);
@@ -1494,7 +1565,13 @@ begin
       if p_effective_on < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The leaving date cannot be before the application date.'); end if;
       update app.requests set payload = payload || jsonb_build_object('effectiveOn', p_effective_on) where id = r.id returning * into r;
       if p_effective_on > app.today() then return app.schedule(a, r, n, p_effective_on); end if;
-      cur := app.do_remove(a, cur, 'Resigned', r.payload->>'reason', p_effective_on);
+      cur := app.do_remove(a, cur, app.resign_reason(r.payload), app.resign_note(r.payload), p_effective_on);
+      res := cur.id::text;
+    elsif r.kind = 'REJOIN' then
+      if cur.status <> 'Removed' or cur.removed_reason <> 'Temporarily resigned' then perform app.fail(r.name || ' is not temporarily resigned any more. Reject this request.'); end if;
+      select * into t from app.offices where id = coalesce(r.to_office_id, r.office_id);
+      if not t.is_active then perform app.fail('The office is closed.'); end if;
+      update app.requests set payload = payload || app.do_rejoin(a, cur, t, r.payload->>'designation', (r.payload->>'date')::date) where id = r.id returning * into r;
       res := cur.id::text;
     elsif r.kind = 'LEAVE' then
       perform app.check_leave(cur, r.payload, nullif(r.payload->>'id', '')::uuid, r.id);
@@ -1646,6 +1723,14 @@ begin
     cur := app.set_staff_id(a, cur, r.payload->>'from');
   elsif r.kind = 'TRANSFER' then
     perform app.undo_transfer(a, r.result_ref::uuid);
+  elsif r.kind = 'REJOIN' then
+    if r.payload ? 'transferId' then perform app.undo_transfer(a, (r.payload->>'transferId')::uuid); end if;
+    select * into cur from app.staff where id = r.staff_ref for update;
+    if cur.id is null or cur.status <> 'Active' then perform app.fail('Cannot undo: ' || r.name || ' is no longer active.'); end if;
+    if cur.designation <> coalesce(r.payload->>'prevDesignation', cur.designation) then
+      update app.staff set designation = r.payload->>'prevDesignation' where id = cur.id returning * into cur;
+    end if;
+    cur := app.do_remove(a, cur, 'Temporarily resigned', r.payload->>'prevNote', (r.payload->>'prevDate')::date);
   elsif r.kind = 'LEAVE' then
     if r.payload ? 'prev' then
       -- a change to an existing leave: put the old dates and details back

@@ -1,0 +1,205 @@
+// v2.4.6 Inactive staff: people who are not counted in total staff.
+//   Trainees          — working, on probation, not counted until confirmed with a designation (v2.4)
+//   Temporary resigns — off the roster for now, can rejoin (v2.4.6)
+// HO HRM and HO Users see everyone; field managers (BM / AM / RM / HR&Admin) see their own people in full and the country as totals.
+import { useMemo, useState } from 'react';
+import { useAction, useApp, useKeep } from '../state';
+import { Icon, PageHead, Stat, Tabs } from '../components/ui';
+import { IdLink, OfficeLink, PersonLink } from '../components/Links';
+import { RejoinDialog } from '../components/StaffDialogs';
+import { isHeadOffice } from '../data/scope';
+import { isTrainee } from '../data/designations';
+import { TEMP_RESIGNED, type Staff } from '../data/types';
+import { cls, fmtDate, todayYmd } from '../lib/util';
+import { probationRemark } from '../lib/requests';
+import { downloadXlsx, fileStamp } from '../lib/excel';
+
+type Kind = 'trainees' | 'temp';
+
+export function InactivePage({ initial }: { initial?: Kind }) {
+  const { model, nav } = useApp();
+  const tab: Kind = initial ?? 'trainees';
+  const setTab = (t: Kind) => nav({ page: 'inactive', tab: t });
+  const trainees = model.staff.filter((s) => s.status === 'Active' && isTrainee(s)).length;
+  const temps = model.staff.filter((s) => s.status === 'Removed' && s.removedReason === TEMP_RESIGNED).length;
+  return (
+    <>
+      <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily until they rejoin." />
+      <Tabs value={tab} onChange={setTab} items={[
+        { value: 'trainees', label: <>Trainees <span className="num text-muted">({trainees})</span></> },
+        { value: 'temp', label: <>Temporary resigns <span className="num text-muted">({temps})</span></> },
+      ]} />
+      <InactiveList key={tab} kind={tab} />
+    </>
+  );
+}
+
+function InactiveList({ kind }: { kind: Kind }) {
+  const { model } = useApp();
+  const act = useAction();
+  const wide = isHeadOffice(model.me);
+  const me = model.me;
+  const [f, setF] = useKeep(`inactive.${kind}.f`, { q: '', regionId: '', areaId: '' });
+  const [rejoining, setRejoining] = useState<Staff | null>(null);
+  const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
+  const temp = kind === 'temp';
+  const noun = temp ? 'temporarily resigned' : 'trainee';
+
+  const mine = useMemo(() => model.staff.filter((s) => temp ? s.status === 'Removed' && s.removedReason === TEMP_RESIGNED : s.status === 'Active' && isTrainee(s)), [model.staff, temp]);
+  const officeOf = (s: Staff) => model.allOfficeById.get(s.officeId);
+  const regionName = (id?: string | null) => (id ? model.regionById.get(id)?.name.replace(/ Region$/, '') ?? '' : '');
+  const areaName = (id?: string | null) => (id ? model.areaById.get(id)?.name ?? '' : '');
+  const canRejoin = (s: Staff) => me.role === 'Admin' || me.role === 'HO' || (me.role === 'HRA' && (!me.regionId || me.regionId === officeOf(s)?.regionId));
+
+  // country totals per Region name (from the database; in the demo, from what this login can see)
+  const totals = useMemo(() => {
+    const t: Record<string, number> = { ...(temp ? model.tempResignTotals : model.traineeTotals) };
+    if (!Object.keys(t).length) for (const s of mine) { const r = model.regionById.get(officeOf(s)?.regionId ?? '')?.name; if (r) t[r] = (t[r] ?? 0) + 1; }
+    return t;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.traineeTotals, model.tempResignTotals, mine, temp]);
+  const country = Object.values(totals).reduce((a, n) => a + n, 0);
+  const allRegions = [...new Set([...Object.keys(totals), ...model.regions.map((r) => r.name)])].sort((a, z) => a.localeCompare(z));
+  const short = (n: string) => n.replace(/ Region$/, '');
+
+  const rows = useMemo(() => {
+    const q = f.q.trim().toLowerCase();
+    return mine.filter((s) => {
+      const o = officeOf(s);
+      if (f.regionId && o?.regionId !== f.regionId) return false;
+      if (f.areaId && o?.areaId !== f.areaId) return false;
+      if (q && !s.staffId.includes(q) && !s.name.toLowerCase().includes(q)) return false;
+      return true;
+    }).sort((a, z) => temp ? (z.removedOn ?? '').localeCompare(a.removedOn ?? '') || a.name.localeCompare(z.name)
+      : (a.probationEnd ?? '9').localeCompare(z.probationEnd ?? '9') || a.name.localeCompare(z.name));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mine, f, model.allOfficeById, temp]);
+  const overdue = temp ? 0 : mine.filter((s) => s.probationEnd && s.probationEnd < todayYmd()).length;
+  const waitingRejoin = temp ? model.requests.filter((r) => r.kind === 'REJOIN' && r.status === 'Pending').length : 0;
+  const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
+
+  const exportRows = () =>
+    act(() => downloadXlsx(`${temp ? 'Temporary_Resigns' : 'Trainees'}_${fileStamp()}.xlsx`, [
+      temp ? {
+        name: 'Temporary resigns',
+        title: 'Temporarily resigned — not counted in total staff',
+        headers: ['SL', 'Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'Since', 'Reason'],
+        rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, s.designation, s.program, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.removedOn ? fmtDate(s.removedOn) : '', s.removedNote ?? '']; }),
+        textCols: [1],
+      } : {
+        name: 'Trainees',
+        title: 'Trainees — not counted in total staff',
+        headers: ['SL', 'Staff ID', 'Name', 'Office', 'Area', 'Region', 'Joining date', 'Probation (months)', 'Probation ends', 'Remarks'],
+        rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.joinedOn ? fmtDate(s.joinedOn) : '', s.probationMonths ?? '', s.probationEnd ? fmtDate(s.probationEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]; }),
+        textCols: [1],
+      },
+      { name: 'By Region', headers: ['Region', temp ? 'Temporarily resigned' : 'Trainees'], rows: [...allRegions.map((n) => [short(n), totals[n] ?? 0]), ['Total', country]] },
+    ]));
+
+  return (
+    <>
+      <p className="mb-3 text-sm text-muted">
+        {temp ? (wide ? 'Everyone who resigned temporarily. They are off the roster and not counted until they rejoin.' : 'Staff who resigned temporarily in the offices you look after, and how many there are in each Region.')
+          : (wide ? 'Every trainee in the country. At confirmation HO HRM gives them their designation.' : 'Trainees in the offices you look after, and how many there are in each Region.')}
+      </p>
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Stat label="In the country" value={country} sub={temp ? 'temporarily resigned' : 'trainees'} />
+        {!wide && <Stat label="In your offices" value={mine.length} />}
+        {temp ? <Stat label="Rejoin requests waiting" value={waitingRejoin} tone={waitingRejoin ? 'pmf' : undefined} />
+          : <Stat label="Probation ended, not confirmed" value={overdue} tone={overdue ? 'danger' : undefined} />}
+        <Stat label="Regions" value={Object.values(totals).filter(Boolean).length} sub={`with ${temp ? 'temporary resigns' : 'trainees'}`} />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="min-w-0">
+          <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-5">
+            <div className="col-span-2">
+              <label className="label" htmlFor="in-q">Staff ID or name</label>
+              <input id="in-q" className="input" value={f.q} onChange={(e) => set({ q: e.target.value })} />
+            </div>
+            {model.regions.length > 1 && (
+              <div>
+                <label className="label" htmlFor="in-region">Region</label>
+                <select id="in-region" className="input" value={f.regionId} onChange={(e) => set({ regionId: e.target.value, areaId: '' })}>
+                  <option value="">All</option>
+                  {model.regions.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+              </div>
+            )}
+            {areas.length > 1 && (
+              <div>
+                <label className="label" htmlFor="in-area">Area</label>
+                <select id="in-area" className="input" value={f.areaId} onChange={(e) => set({ areaId: e.target.value })}>
+                  <option value="">All</option>
+                  {areas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="flex items-end"><button className="btn btn-sm mb-0.5" disabled={!rows.length} onClick={exportRows}><Icon name="download" className="h-3.5 w-3.5" /> Excel</button></div>
+          </div>
+          <div className="mb-2 text-sm text-muted">{rows.length} {temp ? (rows.length === 1 ? 'person' : 'people') : `trainee${rows.length === 1 ? '' : 's'}`}</div>
+          <div className="panel tbl-wrap max-h-[70vh]">
+            <table className="tbl">
+              <thead>
+                {temp
+                  ? <tr><th className="w-px" /><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Since</th><th>Reason</th></tr>
+                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Probation</th></tr>}
+              </thead>
+              <tbody>
+                {rows.map((s) => {
+                  const o = officeOf(s);
+                  const office = (
+                    <td className="min-w-[10rem]">
+                      <OfficeLink id={o?.id} highlight={s.id} />
+                      <div className="text-xs text-muted">{[areaName(o?.areaId), regionName(o?.regionId)].filter(Boolean).join(' · ')}</div>
+                    </td>
+                  );
+                  if (temp) {
+                    const waiting = model.requests.some((r) => r.kind === 'REJOIN' && r.status === 'Pending' && r.staffRef === s.id);
+                    return (
+                      <tr key={s.id}>
+                        <td className="whitespace-nowrap">
+                          {waiting ? <span className="chip bg-warn-soft text-warn">Rejoin waiting</span>
+                            : canRejoin(s) && <button className="btn btn-sm" onClick={() => setRejoining(s)} aria-label={`Rejoin ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Rejoin</button>}
+                        </td>
+                        <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                        <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /></td>
+                        <td className="min-w-[10rem]">{s.designation}</td>
+                        {office}
+                        <td className="num whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
+                        <td className="min-w-[10rem] text-muted">{s.removedNote ?? '—'}</td>
+                      </tr>
+                    );
+                  }
+                  const rem = probationRemark(s);
+                  return (
+                    <tr key={s.id}>
+                      <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                      <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /></td>
+                      {office}
+                      <td className="num whitespace-nowrap">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
+                      <td className={cls('min-w-[12rem] text-[13px]', rem.includes('exceeded') ? 'text-danger' : 'text-muted')}>{s.probationMonths ? `${s.probationMonths} months · ` : ''}{rem}</td>
+                    </tr>
+                  );
+                })}
+                {!rows.length && <tr><td colSpan={7} className="py-8 text-center text-muted">{mine.length ? 'Nobody matches these filters.'
+                  : temp ? 'Nobody has resigned temporarily. Choose “Temporary resignation” in the Resign box to record one.' : 'No trainees here yet. Add one with New hire and the designation “Trainee”.'}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <aside>
+          <h2 className="mb-1.5 text-sm font-semibold">By Region</h2>
+          <ul className="panel divide-y divide-line text-sm">
+            {allRegions.map((n) => (
+              <li key={n} className="flex justify-between px-3 py-1.5"><span>{short(n)}</span><span className="num font-medium">{totals[n] ?? 0}</span></li>
+            ))}
+            <li className="flex justify-between px-3 py-1.5 font-semibold"><span>Total</span><span className="num">{country}</span></li>
+          </ul>
+          <p className="mt-1 text-xs text-muted">Country-wide {noun} count{temp ? '' : 's'}.</p>
+        </aside>
+      </div>
+      {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
+    </>
+  );
+}

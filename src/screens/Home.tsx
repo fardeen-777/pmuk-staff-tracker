@@ -66,7 +66,7 @@ function ManagerHome() {
         <Stat label="Staff" value={total.total.toLocaleString('en-US')} />
         <Stat label="PME" value={total.pme} tone="pme" />
         <Stat label="PMF" value={total.pmf} tone="pmf" />
-        <Stat label="Trainees" value={total.trainee} sub="Not in staff count" onClick={() => nav({ page: 'trainees' })} />
+        <Stat label="Trainees" value={total.trainee} sub="Not in staff count" onClick={() => nav({ page: 'inactive', tab: 'trainees' })} />
         <Stat label="Offices" value={offices.length} />
         <Stat label={`Not updated in ${stale} days`} value={staleCount} tone={staleCount ? 'danger' : 'ok'} onClick={() => setStale((s) => !s)} sub={staleOnly ? 'Showing these only' : 'Tap to filter'} />
       </div>
@@ -132,25 +132,28 @@ function ManagerHome() {
   );
 }
 
-/** "By designation" row (v2.4.2): each box shows PMF and PME; Others = Accounts, Office Assistants and other untagged staff. */
+/** "By designation" row (v2.4.2, Recovery split out in v2.4.6): each box shows PMF and PME; the last box shows
+ *  ABM (Accounts) and Office Assistants. */
 function DesignationBoxes({ t, onOpen }: { t: Counts; onOpen: () => void }) {
   const n = (x: number) => x.toLocaleString('en-US');
   const box = 'panel flex min-w-0 flex-col items-start px-2.5 py-2 text-left hover:border-brand sm:px-3 sm:py-2.5';
+  const label = 'truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs';
   return (
     <section className="mb-5" aria-labelledby="bydes-h">
       <h2 id="bydes-h" className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted">By designation</h2>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-        {(['CM', 'BM', 'AM', 'RM'] as const).map((g) => (
-          <button key={g} className={box} onClick={onOpen} title={g === 'CM' ? 'Community Managers, ABM (Loan) and recovery designations' : GRP_NAME[g]}>
-            <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">{GRP_NAME[g]}</div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        {(['CM', 'BM', 'AM', 'RM', 'REC'] as const).map((g) => (
+          <button key={g} className={box} onClick={onOpen}
+            title={g === 'CM' ? 'Community Managers and ABM (Loan)' : g === 'REC' ? 'Every designation with "Recovery" in its name' : GRP_NAME[g]}>
+            <div className={label}>{GRP_NAME[g]}</div>
             <div className="num mt-1 font-display text-2xl font-semibold">{n(t.pmfBy[g] + t.pmeBy[g])}</div>
             <div className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold text-pmf">PMF</span> {n(t.pmfBy[g])}</span><span className="num"><span className="font-semibold text-pme">PME</span> {n(t.pmeBy[g])}</span></div>
           </button>
         ))}
-        <button className={box} onClick={onOpen} title="Accounts, Office Assistants and other staff without a PME / PMF tag">
-          <div className="truncate text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">Others</div>
-          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.common)}</div>
-          <div className="mt-0.5 text-sm text-muted">Accounts &amp; OA</div>
+        <button className={box} onClick={onOpen} title="Assistant Branch Manager (Accounts) and Office Assistants">
+          <div className={label}>Accounts &amp; OA</div>
+          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.acc + t.oa)}</div>
+          <div className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold">Accounts</span> {n(t.acc)}</span><span className="num"><span className="font-semibold">OA</span> {n(t.oa)}</span></div>
         </button>
       </div>
     </section>
@@ -193,7 +196,7 @@ function AdminHome() {
         <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
         <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
         <Stat label="PMF" value={t.pmf.toLocaleString('en-US')} tone="pmf" />
-        <Stat label="Trainees" value={t.trainee.toLocaleString('en-US')} sub="Not in total staff" onClick={() => nav({ page: 'trainees' })} />
+        <Stat label="Trainees" value={t.trainee.toLocaleString('en-US')} sub="Not in total staff" onClick={() => nav({ page: 'inactive', tab: 'trainees' })} />
         <Stat label="Updated this month" value={`${updated} / ${offices.length}`} tone={updated === offices.length ? 'ok' : undefined} onClick={() => openOfficeSummary(false)} sub="Changed or reviewed" />
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>
@@ -203,7 +206,7 @@ function AdminHome() {
         <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
           <span>
             <strong className="text-warn">{openReq.length} request{openReq.length === 1 ? '' : 's'}</strong> waiting{admin ? ' for your validation' : ''}
-            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
+            {' '}({(['TRANSFER', 'RESIGN', 'HIRE', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN'] as const).map((k) => [k, openReq.filter((r) => r.kind === k).length] as const).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`).join(', ')})
             {admin && overdue > 0 && <> · <strong className="text-danger">{overdue} older than {OVERDUE_DAYS} days</strong></>}
           </span>
           <Icon name="chevron" className="h-3.5 w-3.5 text-muted" />

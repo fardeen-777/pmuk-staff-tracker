@@ -9,7 +9,7 @@ import { cls, fmtDateTime } from '../lib/util';
 import { HO_ROLE_LABEL, ROLE_LABEL, type Activity } from '../data/types';
 import { canSeeProbations } from '../data/scope';
 import { ProbationsPage } from './ProbationsPage';
-import { TraineesPage } from './TraineesPage';
+import { InactivePage } from './InactivePage';
 import { PersonTimeline } from '../components/OfficeExtras';
 import { OfficeLink, PersonLink } from '../components/Links';
 import { PermissionsPage } from './PermissionsPage';
@@ -63,7 +63,7 @@ export function Shell() {
     { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' },
     { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
     { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations' },
-    { label: 'Trainees', route: { page: 'trainees' }, show: manager || me.role === 'BM', match: (r) => r.page === 'trainees' },
+    { label: 'Inactive staff', route: { page: 'inactive' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' },
     { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
     { label: 'Permissions', route: { page: 'permissions' }, show: me.role === 'Admin', match: (r) => r.page === 'permissions' },
@@ -169,7 +169,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'transfers') return <TransfersPage />;
   if (route.page === 'resign') return <LeaversPage />;
   if (route.page === 'probations' && canSeeProbations(model.me)) return <ProbationsPage />;
-  if (route.page === 'trainees' && model.me.role !== 'Staff') return <TraineesPage />;
+  if (route.page === 'inactive' && model.me.role !== 'Staff') return <InactivePage key={route.tab ?? ''} initial={route.tab} />;
   if (route.page === 'permissions' && model.me.role === 'Admin') return <PermissionsPage />;
   if (route.page === 'requests') return <RequestsPage key={route.kind ?? 'all'} kind={route.kind} />;
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;

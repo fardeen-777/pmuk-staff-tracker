@@ -315,25 +315,32 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
 
 // ------------------------------------------------------------------ resignation
 /** Start a resignation. HO HRM's applies at once (with the leaving date); everyone else's goes up the line for validation. */
+export const RESIGN_REASONS = ['Personal', 'Financial irregularities', 'Others'] as const;
+export type ResignType = 'Normal' | 'Temporary';
+
 export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => void }) {
   const { model } = useApp();
   const act = useAction();
   const direct = model.me.role === 'Admin';
+  const [type, setType] = useState<ResignType>('Normal');
+  const [reasonType, setReasonType] = useState('');
   const [reason, setReason] = useState('');
   const [appliedOn, setApplied] = useState(direct ? '' : todayYmd());
-  const [leaves, setLeaves] = useState(direct ? todayYmd() : ''); // HO HRM: the leaving date; others: an optional suggestion
+  const [leaves, setLeaves] = useState(direct ? todayYmd() : ''); // effective date = last working day (HO HRM: required; others: optional)
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
-  const err = !reason.trim() ? 'Write the reason.' : !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
-    : direct && !leaves ? 'The leaving date is required.' : leaves && appliedOn && leaves < appliedOn ? 'The leaving date cannot be before the application date.' : '';
+  const temp = type === 'Temporary';
+  const err = !reasonType ? 'Choose the reason.' : reasonType === 'Others' && !reason.trim() ? 'Write the reason (needed for "Others").'
+    : !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
+    : direct && !leaves ? 'The effective date is required.' : leaves && appliedOn && leaves < appliedOn ? 'The effective date cannot be before the application date.' : '';
   const go = async () => {
     setTouched(true);
     if (err) return;
     setBusy(true);
-    const ok = await act(() => store.applyResignation({ staffRef: staff.id, reason, appliedOn, effectiveOn: direct ? leaves : undefined, suggestedOn: direct ? undefined : leaves || undefined }),
-      (res) => res.applied ? `${staff.name} resigned; leaves the roster from ${fmtDate(leaves)}. Everyone concerned is notified.`
+    const ok = await act(() => store.applyResignation({ staffRef: staff.id, resignType: type, reasonType, reason, appliedOn, effectiveOn: direct ? leaves : undefined, suggestedOn: direct ? undefined : leaves || undefined }),
+      (res) => res.applied ? `${staff.name} ${temp ? 'temporarily resigned' : 'resigned'}; off the roster from ${fmtDate(leaves)}. Everyone concerned is notified.`
         : res.scheduled ? `Scheduled: ${staff.name} leaves the roster on ${fmtDate(leaves)}. Until then they stay on it.`
-        : `Resignation sent for validation. ${staff.name} stays on the roster until it is validated.`);
+        : `${temp ? 'Temporary resignation' : 'Resignation'} sent for validation. ${staff.name} stays on the roster until it is validated.`);
     setBusy(false);
     if (ok) onClose();
   };
@@ -343,7 +350,7 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-danger" disabled={busy} onClick={go}>{direct ? 'Resign now' : 'Send for validation'}</button>
+        <button className="btn btn-danger" disabled={busy} onClick={go}>{direct ? (temp ? 'Record temporary resignation' : 'Resign now') : 'Send for validation'}</button>
       </>}
     >
       <div className="space-y-3">
@@ -351,18 +358,84 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
           <span className="font-mono">{staff.staffId}</span> · {staff.designation} · <ProgramChip p={staff.program} /> · {model.label(staff.officeId)}
         </p>
         {!direct && <Notice kind="info">{staff.name} stays on this roster while HR&Admin, the Resign admin and HO HRM validate. Until then the remarks show “{resignText({ appliedOn: appliedOn || todayYmd() })}”.</Notice>}
-        <Field label="Reason" htmlFor="rs-reason" error={touched && !reason.trim() ? 'Write the reason.' : undefined}>
-          <textarea id="rs-reason" className="input min-h-[72px]" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Personal reasons, higher studies, new job" />
-        </Field>
+        <fieldset>
+          <legend className="label">Type</legend>
+          <div className="flex flex-wrap gap-2">
+            {(['Normal', 'Temporary'] as const).map((t) => (
+              <label key={t} className={cls('btn btn-sm cursor-pointer', type === t && 'btn-primary')}>
+                <input type="radio" name="rs-type" className="sr-only" checked={type === t} onChange={() => setType(t)} />
+                {t === 'Normal' ? 'Resignation' : 'Temporary resignation'}
+              </label>
+            ))}
+          </div>
+          {temp && <p className="mt-1 text-xs text-muted">Leaves the roster and total staff, shows under Inactive staff → Temporary resigns, and can rejoin later.</p>}
+        </fieldset>
+        <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
+          <Field label="Reason" htmlFor="rs-rtype" error={touched && !reasonType ? 'Choose the reason.' : undefined}>
+            <select id="rs-rtype" className="input" value={reasonType} onChange={(e) => setReasonType(e.target.value)}>
+              <option value="">Choose…</option>
+              {RESIGN_REASONS.map((r) => <option key={r}>{r}</option>)}
+            </select>
+          </Field>
+          <Field label={reasonType === 'Others' ? 'Details' : 'Details (optional)'} htmlFor="rs-reason" error={touched && reasonType === 'Others' && !reason.trim() ? 'Write the reason.' : undefined}>
+            <input id="rs-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonType === 'Others' ? 'e.g. Higher studies, new job' : ''} />
+          </Field>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={direct ? 'Application date (optional)' : 'Application date'} htmlFor="rs-date" error={touched && err && reason.trim() && !err.startsWith('The leaving') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
+          <Field label={direct ? 'Application date (optional)' : 'Application date'} htmlFor="rs-date" error={touched && err && reasonType && !err.startsWith('The effective') && !err.startsWith('Write') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
             <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
           </Field>
-          <Field label={direct ? 'Leaves from (last working day)' : 'Suggested last working day (optional)'} htmlFor="rs-leaves" error={touched && err.startsWith('The leaving') ? err : undefined}
+          <Field label={direct ? 'Effective date (last working day)' : 'Effective date — last working day (optional)'} htmlFor="rs-leaves" error={touched && err.startsWith('The effective') ? err : undefined}
             hint={leaves ? fmtDate(leaves) : direct ? undefined : 'HO HRM sets the final date when validating.'}>
             <input id="rs-leaves" type="date" className="input" min={appliedOn || undefined} value={leaves} onChange={(e) => setLeaves(e.target.value)} />
           </Field>
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** v2.4.6: bring back someone who resigned temporarily. HO HRM: at once; HR&Admin and HO Users: sent to HO HRM. */
+export function RejoinDialog({ staff, onClose }: { staff: Staff; onClose: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const direct = model.me.role === 'Admin';
+  const [to, setTo] = useState(staff.officeId);
+  const toOffice = model.allOfficeById.get(to);
+  const opts = toOffice ? model.designations.filter((d) => d.level === OFFICE_LEVEL[toOffice.type] && !d.retired).sort((a, z) => a.order - z.order).map((d) => d.name) : [];
+  const [desig, setDesig] = useState(staff.designation);
+  const [date, setDate] = useState(todayYmd());
+  const offices = [...model.offices].filter((o) => o.isActive).sort((a, z) => model.label(a).localeCompare(model.label(z)));
+  const err = !to ? 'Choose the office.' : !desig || !opts.includes(desig) ? 'Choose the designation at this office.' : !date ? 'Choose the rejoining date.' : date > todayYmd() ? 'The rejoining date cannot be in the future.'
+    : staff.removedOn && date < staff.removedOn ? 'The rejoining date cannot be before the resignation.' : '';
+  const go = async () => {
+    if (await act(() => store.rejoinStaff({ staffRef: staff.id, toOfficeId: to, designation: desig, date }),
+      (res) => res.applied ? `${staff.name} rejoined at ${toOffice ? model.label(toOffice) : 'the office'}.` : `Rejoining sent to HO HRM for validation.`)) onClose();
+  };
+  return (
+    <Modal title={`Rejoin — ${staff.name}`} onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!!err} onClick={go}>{direct ? 'Rejoin now' : 'Send for validation'}</button></>}>
+      <div className="space-y-3">
+        <p className="text-sm text-muted"><span className="font-mono">{staff.staffId}</span> · {staff.designation} · temporarily resigned{staff.removedOn && ` on ${fmtDate(staff.removedOn)}`}{staff.removedNote && ` · ${staff.removedNote}`}</p>
+        <Field label="Rejoins at" htmlFor="rj-office" hint={to !== staff.officeId ? 'A different office: recorded as a transfer in the work history.' : 'Same office as before.'}>
+          <select id="rj-office" className="input" value={to} onChange={(e) => { setTo(e.target.value); setDesig(''); }}>
+            {!model.officeById.has(staff.officeId) && <option value={staff.officeId}>{model.label(staff.officeId)}</option>}
+            {offices.map((o) => <option key={o.id} value={o.id}>{model.label(o)}</option>)}
+          </select>
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Designation" htmlFor="rj-desig">
+            <select id="rj-desig" className="input" value={desig} onChange={(e) => setDesig(e.target.value)}>
+              <option value="">Choose…</option>
+              {opts.map((d) => <option key={d}>{d}</option>)}
+            </select>
+          </Field>
+          <Field label="Rejoining date" htmlFor="rj-date" hint={date ? fmtDate(date) : undefined}>
+            <input id="rj-date" type="date" className="input" max={todayYmd()} min={staff.removedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+        </div>
+        {err && <p className="text-xs text-danger">{err}</p>}
+        {!direct && <Notice kind="info">{staff.name} stays under Temporary resigns until HO HRM validates.</Notice>}
       </div>
     </Modal>
   );
@@ -433,7 +506,7 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
             : r.kind === 'STAFFID' ? `the Staff ID goes back to ${r.payload.from}`
             : `${r.name} comes back on the roster`}. Everyone concerned is told.</Notice>}
         {needsDate && (
-          <Field label={r.kind === 'TRANSFER' ? 'Effective date' : 'Leaves from (last working day)'} htmlFor="rq-date"
+          <Field label={r.kind === 'TRANSFER' ? 'Effective date' : 'Effective date (last working day)'} htmlFor="rq-date"
             hint={<>{date ? fmtDate(date) : ''}{r.payload.appliedOn && ` · applied ${fmtDate(r.payload.appliedOn)}`}{suggested && ` · suggested ${fmtDate(suggested)}`}
               {date > todayYmd() && <span className="block text-pme">After today: it waits as “Scheduled” and takes effect on that date.</span>}</>}>
             <input id="rq-date" type="date" className="input" min={r.payload.appliedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />

@@ -318,6 +318,7 @@ export interface Model {
   comments: OfficeComment[]; // v2.4 office comment box (database mode)
   commentSeen: Record<string, string>; // office id → when I last looked
   traineeTotals: Record<string, number>; // Region name → trainees (country-wide, no names)
+  tempResignTotals: Record<string, number>; // v2.4.6: Region name → temporarily resigned
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -366,6 +367,7 @@ export async function loadModel(): Promise<Model> {
     comments: [],
     commentSeen: {},
     traineeTotals: {},
+    tempResignTotals: {},
     designations: s.designations,
     settings: s.settings,
     unread: admin ? s.activity.filter((x) => !x.readByAdmin).length : 0,
@@ -829,6 +831,9 @@ export async function closeLeave(id: string, how: { endOn: string } | 'cancel'):
 // ---------------------------------------------------------------- resignations
 export interface ResignInput {
   staffRef: string;
+  /** v2.4.6 */
+  resignType?: 'Normal' | 'Temporary';
+  reasonType?: string;
   reason: string;
   appliedOn: string; // yyyy-mm-dd ('' allowed for HO HRM)
   effectiveOn?: string; // HO HRM's own resignations apply at once from this date
@@ -923,6 +928,9 @@ function resignAsRequest(r: Resignation): StaffRequest {
 }
 
 /** Approve / reject. Browser mode: resignations only (HO HRM validates; a rejection withdraws it). */
+export interface RejoinInput { staffRef: string; toOfficeId: string; designation: string; date: string }
+export async function rejoinStaff(_i: RejoinInput): Promise<ActResult> { throw new Error(DB_ONLY_MSG); }
+
 export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, _force?: boolean, _next?: { designation: string; program: string }): Promise<void> {
   if (approve) return validateResignation(id, effectiveOn ?? '');
   if (!note.trim()) fail('Write why you reject it.');

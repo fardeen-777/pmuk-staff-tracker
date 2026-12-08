@@ -38,7 +38,8 @@ export function usePersonPlace() {
   return (staffRef: string | null | undefined) => {
     const s = staffRef ? model.staff.find((x) => x.id === staffRef) : undefined;
     if (!s || !canOpen(s.officeId)) return null;
-    return { staff: s, officeId: s.officeId, tab: s.status === 'Active' ? undefined : 'removed' };
+    // temporarily resigned people sit in their own section on the office's main tab
+    return { staff: s, officeId: s.officeId, tab: s.status === 'Active' || s.removedReason === 'Temporarily resigned' ? undefined : 'removed' };
   };
 }
 
@@ -49,7 +50,7 @@ export function PersonLink({ staffRef, name, className, onGo }: { staffRef: stri
   const o = model.allOfficeById.get(place.officeId);
   return (
     <a href={`#office-${place.officeId}`} className={cls('link font-medium', className)}
-      title={place.tab ? `Left · last office ${o ? model.label(o) : ''}` : `Works at ${o ? model.label(o) : ''}`}
+      title={place.staff.status !== 'Active' ? `${place.staff.removedReason ?? 'Left'} · ${o ? model.label(o) : ''}` : `Works at ${o ? model.label(o) : ''}`}
       onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); onGo?.(); nav({ page: 'office', id: place.officeId }, { highlight: place.staff.id, tab: place.tab }); }}>
       {name}
     </a>

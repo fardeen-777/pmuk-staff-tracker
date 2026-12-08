@@ -72,6 +72,12 @@ export function firstOfMonthYmd(): string {
   return todayYmd().slice(0, 8) + '01';
 }
 
+/** Last day of this month (Dhaka), yyyy-mm-dd. */
+export function lastOfMonthYmd(): string {
+  const [y, m] = todayYmd().split('-').map(Number);
+  return `${y}-${String(m).padStart(2, '0')}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+}
+
 /** Dhaka-local yyyy-mm-dd of a timestamp. */
 export function ymdOf(iso: string | null | undefined): string | null {
   if (!iso) return null;

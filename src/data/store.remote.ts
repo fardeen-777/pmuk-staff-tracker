@@ -7,7 +7,7 @@
 
 import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
-  type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
+  type RejoinInput, type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
 import { guessAbbr } from './designations';
 import { SUPABASE_KEY, SUPABASE_URL } from '../config';
@@ -40,6 +40,7 @@ interface Loaded {
   comments?: OfficeComment[];
   commentSeen?: Record<string, string>;
   traineeTotals?: Record<string, number>;
+  tempResignTotals?: Record<string, number>;
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -237,6 +238,7 @@ export async function loadModel(): Promise<Model> {
     comments: d.comments ?? [],
     commentSeen: d.commentSeen ?? {},
     traineeTotals: d.traineeTotals ?? {},
+    tempResignTotals: d.tempResignTotals ?? {},
     designations: d.designations,
     settings: d.settings,
     unread: d.unread,
@@ -309,6 +311,9 @@ export async function closeLeave(id: string, how: { endOn: string } | 'cancel'):
 
 export async function applyResignation(i: ResignInput): Promise<ActResult> {
   return (await act('api_apply_resignation', { p_input: i })) as ActResult;
+}
+export async function rejoinStaff(i: RejoinInput): Promise<ActResult> {
+  return (await act('api_rejoin', { p_input: i })) as ActResult;
 }
 
 // ---------------------------------------------------------------- requests (v2.2)

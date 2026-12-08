@@ -5,22 +5,25 @@ import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
 import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { GLOBAL_ORDER } from '../data/designations';
-import { REMOVE_REASONS, type Staff, type StaffRequest } from '../data/types';
-import { cls, firstOfMonthYmd, fmtDate, fmtDateTime } from '../lib/util';
+import { REMOVE_REASONS, TEMP_RESIGNED, type Staff, type StaffRequest } from '../data/types';
+import { cls, firstOfMonthYmd, fmtDate, fmtDateTime, lastOfMonthYmd } from '../lib/util';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 
 const REASONS = ['Resigned', ...REMOVE_REASONS];
 
 /** Everyone who left (resigned or removed), in scope. Starts on resignations; HO HRM can bring anyone back. */
+const isResign = (s: Staff) => s.removedReason === 'Resigned' || s.removedReason === TEMP_RESIGNED;
+
 export function LeaversPage() {
   const { model } = useApp();
   const act = useAction();
   const admin = model.me.role === 'Admin';
-  const blank = { reason: '', from: '', to: '', regionId: '', areaId: '', designation: '', q: '' };
+  const blank = { reason: '', from: '', to: '', regionId: '', areaId: '', designation: '', q: '', type: '' };
   const [f, setF] = useKeep('leavers.f', blank);
   const [undoing, setUndoing] = useState<string | null>(null);
   const [tab, setTab] = useKeep<'resign' | 'removed'>('leavers.tab', 'resign');
   const [status, setStatus] = useKeep<RecStatus>('leavers.status', 'Done');
+  const [dueMonth, setDueMonth] = useKeep('leavers.dueMonth', false); // v2.4.6: waiting / scheduled resignations due this month
   const kind = tab === 'resign' ? 'RESIGN' as const : 'REMOVE' as const;
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
@@ -45,7 +48,8 @@ export function LeaversPage() {
     const q = f.q.trim().toLowerCase();
     return gone.filter((s) => {
       const o = officeOf(s);
-      if (tab === 'resign' ? s.removedReason !== 'Resigned' : s.removedReason === 'Resigned') return false;
+      if (tab === 'resign' ? !isResign(s) : isResign(s)) return false;
+      if (tab === 'resign' && f.type && (f.type === 'Temporary') !== (s.removedReason === TEMP_RESIGNED)) return false;
       if (tab === 'removed' && f.reason && s.removedReason !== f.reason) return false;
       if (f.from && (s.removedOn ?? '') < f.from) return false;
       if (f.to && (s.removedOn ?? '') > f.to) return false;
@@ -57,15 +61,21 @@ export function LeaversPage() {
     }).sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? '') || a.name.localeCompare(z.name));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gone, f, tab, model.allOfficeById]);
+  const monthStart = firstOfMonthYmd();
+  const monthEnd = lastOfMonthYmd();
+  const dueOn = (r: StaffRequest) => r.payload.effectiveOn || r.payload.suggestedOn || '';
+  const canDue = tab === 'resign' && (status === 'Waiting' || status === 'Scheduled');
   const reqRows = status === 'Done' ? [] : requestsWith(model.requests, [kind], status).filter((r) => {
     const q = f.q.trim().toLowerCase();
+    if (canDue && dueMonth && !(dueOn(r) >= monthStart && dueOn(r) <= monthEnd)) return false;
+    if (tab === 'resign' && f.type && (r.payload.resignType === 'Temporary') !== (f.type === 'Temporary')) return false;
     return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
   });
 
-  const monthStart = firstOfMonthYmd();
-  const resigned = gone.filter((s) => s.removedReason === 'Resigned');
+  const resigned = gone.filter(isResign);
   const reasons = REASONS.filter((r) => r !== 'Resigned' && gone.some((s) => s.removedReason === r));
-  const counts = { ...countRequests(model.requests, [kind]), Done: gone.filter((s) => (tab === 'resign') === (s.removedReason === 'Resigned')).length };
+  const counts = { ...countRequests(model.requests, [kind]), Done: gone.filter((s) => (tab === 'resign') === isResign(s)).length };
+  const dueThisMonth = ['Waiting', 'Scheduled'].flatMap((st) => requestsWith(model.requests, ['RESIGN'], st as 'Waiting')).filter((r) => dueOn(r) >= monthStart && dueOn(r) <= monthEnd).length;
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
   const designations = [...new Set(gone.map((s) => s.designation))].sort((a, z) => {
     const i = GLOBAL_ORDER.indexOf(a), j = GLOBAL_ORDER.indexOf(z);
@@ -75,7 +85,7 @@ export function LeaversPage() {
   const exportRows = () =>
     act(() => downloadXlsx(`Leavers_${fileStamp()}.xlsx`, [{
       name: 'Leavers',
-      headers: ['Leaving date', 'Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'Reason', 'Note', 'Started by', 'Started on', 'Validated by'],
+      headers: ['Leaving date', 'Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'Type', 'Reason', 'Started by', 'Started on', 'Validated by'],
       rows: rows.map((s) => {
         const o = officeOf(s), r = reqOf.get(s.id);
         return [s.removedOn ? fmtDate(s.removedOn) : '', s.staffId, s.name, s.designation, s.program, o ? o.name : '', areaName(o?.areaId), regionName(o?.regionId),
@@ -94,7 +104,7 @@ export function LeaversPage() {
       <PageHead
         title="Resignations"
         sub={admin
-          ? 'Resignations and removals: done, waiting, rejected, cancelled and undone. Undo puts the person back on the roster where they were.'
+          ? 'Resignations (normal and temporary) and removals: done, scheduled, waiting, rejected, cancelled and undone. Undo puts the person back on the roster where they were.'
           : 'Everyone who resigned or was removed from the offices you look after, with requests still waiting.'}
         actions={<button className="btn" disabled={!rows.length} onClick={exportRows}><Icon name="download" /> Excel</button>}
       />
@@ -102,7 +112,7 @@ export function LeaversPage() {
         <Stat label="Resigned" value={resigned.length} onClick={() => { setF(blank); setTab('resign'); setStatus('Done'); }} />
         <Stat label="Resigned this month" value={resigned.filter((s) => (s.removedOn ?? '') >= monthStart).length} onClick={() => { setF({ ...blank, from: monthStart }); setTab('resign'); setStatus('Done'); }} />
         <Stat label="Removed (other reasons)" value={gone.length - resigned.length} onClick={() => { setF(blank); setTab('removed'); setStatus('Done'); }} sub="Terminated, retired, mistakes…" />
-        <Stat label="Resignations waiting" value={requestsWith(model.requests, ['RESIGN'], 'Waiting').length} onClick={() => { setTab('resign'); setStatus('Waiting'); }} />
+        <Stat label="Due this month" value={dueThisMonth} sub="Waiting or scheduled, by effective date" tone={dueThisMonth ? 'pmf' : undefined} onClick={() => { setTab('resign'); setStatus('Waiting'); setDueMonth(true); }} />
       </div>
 
       <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-4 lg:grid-cols-6">
@@ -110,6 +120,16 @@ export function LeaversPage() {
           <label className="label" htmlFor="lv-q">Staff ID or name</label>
           <input id="lv-q" className="input" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         </div>
+        {tab === 'resign' && (
+          <div>
+            <label className="label" htmlFor="lv-type">Type</label>
+            <select id="lv-type" className="input" value={f.type} onChange={(e) => set({ type: e.target.value })}>
+              <option value="">All</option>
+              <option value="Normal">Resignation</option>
+              <option value="Temporary">Temporary resignation</option>
+            </select>
+          </div>
+        )}
         {tab === 'removed' && (
           <div>
             <label className="label" htmlFor="lv-reason">Reason</label>
@@ -162,6 +182,12 @@ export function LeaversPage() {
         { value: 'removed', label: <>Removed <span className="num text-muted">({gone.length - resigned.length})</span></> },
       ]} />
       <StatusFilter value={status} onChange={setStatus} counts={counts} />
+      {canDue && (
+        <label className="mb-3 -mt-1 inline-flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={dueMonth} onChange={(e) => setDueMonth(e.target.checked)} />
+          Due this month only <span className="text-muted">(effective date in {new Date().toLocaleString('en-GB', { month: 'long' })})</span>
+        </label>
+      )}
       {status !== 'Done' ? (
         <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} ${tab === 'resign' ? 'resignations' : 'removals'}.`} />
       ) : <>
@@ -188,11 +214,11 @@ export function LeaversPage() {
                   <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /><div><ProgramChip p={s.program} /></div></td>
                   <td className="min-w-[10rem]">{s.designation}</td>
                   <td className="min-w-[10rem]">
-                    <OfficeLink id={o?.id} name={o?.name ?? ''} highlight={s.id} tab="removed" />
+                    <OfficeLink id={o?.id} name={o?.name ?? ''} highlight={s.id} tab={s.removedReason === TEMP_RESIGNED ? undefined : 'removed'} />
                     <div className="text-xs text-muted">{[areaName(o?.areaId), regionName(o?.regionId)].filter(Boolean).join(' · ')}</div>
                   </td>
                   <td className="min-w-[8rem]">
-                    <span className={cls('chip', s.removedReason === 'Resigned' ? 'bg-warn-soft text-warn' : 'bg-danger-soft text-danger')}>{s.removedReason}</span>
+                    <span className={cls('chip', s.removedReason === TEMP_RESIGNED ? 'bg-pme/10 text-pme' : s.removedReason === 'Resigned' ? 'bg-warn-soft text-warn' : 'bg-danger-soft text-danger')}>{s.removedReason === TEMP_RESIGNED ? 'Temporary' : s.removedReason}</span>
                     {s.removedNote && <div className="max-w-[14rem] text-xs text-muted">{s.removedNote}</div>}
                   </td>
                   <td className="whitespace-nowrap text-muted">{r ? <>{r.createdBy}<div className="text-xs">{fmtDateTime(r.createdAt)}</div></> : '—'}</td>

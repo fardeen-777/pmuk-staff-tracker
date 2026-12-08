@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
-import { LeaveDialog, RequestDecision, ResignDialog, TransferDialog, type DecisionMode } from '../components/StaffDialogs';
+import { RejoinDialog, LeaveDialog, RequestDecision, ResignDialog, TransferDialog, type DecisionMode } from '../components/StaffDialogs';
 import { canEditRemarks, canEditRoster, canRestore, canReview, canStartHire, canStartLeave, canStartResign, canStartRoster, canStartTransfer, signsIn } from '../data/scope';
 import { isTrainee, needsProgram } from '../data/designations';
-import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer } from '../data/types';
+import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer, TEMP_RESIGNED } from '../data/types';
 import { OfficeComments, RemarksDialog } from '../components/OfficeExtras';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { cls, fmtDate, fmtDateTime, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
@@ -70,7 +70,11 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
   const everyone = all.filter((s) => s.status === 'Active');
   const active = everyone.filter((s) => !isTrainee(s)); // v2.4: trainees never count as staff
   const trainees = everyone.filter((s) => isTrainee(s)).sort((a, z) => a.name.localeCompare(z.name));
-  const removed = all.filter((s) => s.status === 'Removed').sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? ''));
+  const gone = all.filter((s) => s.status === 'Removed').sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? ''));
+  const tempGone = gone.filter((s) => s.removedReason === TEMP_RESIGNED); // v2.4.6: their own section, can rejoin
+  const removed = gone.filter((s) => s.removedReason !== TEMP_RESIGNED);
+  const rejoiner = me.role === 'Admin' || me.role === 'HO' || (me.role === 'HRA' && (!me.regionId || me.regionId === office.regionId));
+  const [rejoining, setRejoining] = useState<Staff | null>(null);
   const transferredOut = model.transfers.filter((t) => t.fromOfficeId === office.id);
   const leaveBy = useMemo(() => activeLeaveMap(model.leaves), [model.leaves]);
   const openBy = useMemo(() => openRequestMap(model.requests), [model.requests]);
@@ -381,6 +385,37 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
         </>
       ))}
 
+      {tab === 'active' && tempGone.length > 0 && (
+        <section className="mt-5" aria-labelledby="tmp-h">
+          <h2 id="tmp-h" className="mb-1.5 text-sm font-semibold">Temporarily resigned ({tempGone.length}) <span className="font-normal text-muted">· not counted in total staff</span></h2>
+          <div className="panel tbl-wrap">
+            <table className="tbl">
+              <thead><tr>{rejoiner && <th className="w-px" />}<th>{S.staffId}</th><th>{S.name}</th><th>{S.designation}</th><th>Since</th><th>Reason</th></tr></thead>
+              <tbody>
+                {tempGone.map((s) => {
+                  const waiting = model.requests.some((r) => r.kind === 'REJOIN' && r.status === 'Pending' && r.staffRef === s.id);
+                  return (
+                    <tr key={s.id} ref={s.id === highlight ? (el) => (hiRef.current = el) : undefined} className={cls(s.id === highlight && '[&>td]:bg-brand-soft')}>
+                      {rejoiner && (
+                        <td className="whitespace-nowrap">
+                          {waiting ? <span className="chip bg-warn-soft text-warn">Rejoin waiting</span>
+                            : <button className="btn btn-sm" onClick={() => setRejoining(s)} aria-label={`Rejoin ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Rejoin</button>}
+                        </td>
+                      )}
+                      <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
+                      <td className="min-w-[9rem] font-medium">{s.name}</td>
+                      <td className="min-w-[10rem]">{s.designation} {s.program && <ProgramChip p={s.program} />}</td>
+                      <td className="num whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
+                      <td className="min-w-[10rem] text-muted">{s.removedNote ?? '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {tab === 'active' && trainees.length > 0 && (
         <section className="mt-5" aria-labelledby="tr-h">
           <h2 id="tr-h" className="mb-1.5 text-sm font-semibold">Trainees ({trainees.length}) <span className="font-normal text-muted">· not counted in total staff</span></h2>
@@ -474,6 +509,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
       {resigning && <ResignDialog staff={resigning} onClose={() => setResigning(null)} />}
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
       {remarking && <RemarksDialog s={remarking} onClose={() => setRemarking(null)} />}
+      {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
       {undoingT && (
         <Modal
           title={`Undo transfer — ${undoingT.name}?`}
