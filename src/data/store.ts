@@ -70,6 +70,7 @@ export const addArea = fwd('addArea');
 export const addBranch = fwd('addBranch');
 export const renameOffice = fwd('renameOffice');
 export const setOfficeCode = fwd('setOfficeCode');
+export const setSamity = fwd('setSamity');
 export const setOfficeActive = fwd('setOfficeActive');
 export const moveBranch = fwd('moveBranch');
 export const saveDesignations = fwd('saveDesignations');

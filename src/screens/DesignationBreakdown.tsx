@@ -9,7 +9,7 @@ export function designationRows(staff: Staff[], order: string[]) {
     const k = s.designation || '(no designation)';
     const r = map.get(k) ?? { pme: 0, pmf: 0, common: 0, missing: 0 };
     if (s.program === 'PME') r.pme++;
-    else if (s.program === 'PMF') r.pmf++;
+    else if (s.program === 'PMF' || s.program === 'UNITED') r.pmf++;
     else r.common++; // no PME / PMF tag
     map.set(k, r);
   });

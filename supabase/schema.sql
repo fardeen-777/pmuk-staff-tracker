@@ -55,17 +55,20 @@ create table app.staff (
   staff_id text not null,
   name text not null,
   designation text not null default '',
-  program text not null default '' check (program in ('', 'PME', 'PMF')),  -- v2.4: "Common" is gone; no tag = ''
+  program text not null default '' check (program in ('', 'PME', 'PMF', 'UNITED')),  -- v2.4: "Common" is gone; no tag = ''. v2.4.8: UNITED (counts with PMF)
   remarks text not null default '',
   office_id text not null references app.offices(id),
   dob date, joined_on date,
   status text not null default 'Active' check (status in ('Active', 'Removed')),
   -- v2.3: probation. probation_end = joining date + 3 or 6 months; confirmed_on set when HO HRM confirms.
-  employment text not null default 'Permanent' check (employment in ('Permanent', 'Probation')),
+  employment text not null default 'Permanent' check (employment in ('Permanent', 'Probation', 'Trainee', 'Contractual')),  -- v2.4.8: Trainee, Contractual
   probation_months int, probation_end date, confirmed_on date,
   -- v2.4.7: roster details
   gender text not null default '' check (gender in ('', 'Male', 'Female')), district text not null default '',
   trainee_id text not null default '', prev_staff_id text not null default '',
+  -- v2.4.8: real training dates, contract end, samity tag (Admin / HO only)
+  training_start date, training_end date, contract_end date,
+  samity text not null default '' check (samity in ('', 'Yes', 'No')),
   removed_reason text, removed_note text, removed_on date, removed_by text,
   created_at timestamptz not null default now(), created_by text not null default '',
   updated_at timestamptz not null default now(), updated_by text not null default ''
@@ -430,7 +433,8 @@ create function app.j_staff(s app.staff) returns jsonb language sql immutable as
     'removedReason', s.removed_reason, 'removedNote', s.removed_note, 'removedOn', app.ymd(s.removed_on), 'removedBy', s.removed_by,
     'createdAt', app.iso(s.created_at), 'createdBy', s.created_by, 'updatedAt', app.iso(s.updated_at), 'updatedBy', s.updated_by,
     'employment', s.employment, 'probationMonths', s.probation_months, 'probationEnd', app.ymd(s.probation_end), 'confirmedOn', app.ymd(s.confirmed_on),
-    'gender', s.gender, 'district', s.district, 'traineeId', s.trainee_id, 'prevStaffId', s.prev_staff_id) $$;
+    'gender', s.gender, 'district', s.district, 'traineeId', s.trainee_id, 'prevStaffId', s.prev_staff_id,
+    'trainingStart', app.ymd(s.training_start), 'trainingEnd', app.ymd(s.training_end), 'contractEnd', app.ymd(s.contract_end), 'samity', s.samity) $$;
 create function app.j_transfer(t app.transfers) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', t.id, 'staffRef', t.staff_ref, 'staffId', t.staff_id, 'name', t.name, 'program', t.program,
     'fromOfficeId', t.from_office_id, 'fromOfficeName', t.from_office_name, 'fromAreaId', t.from_area_id, 'fromRegionId', t.from_region_id, 'fromDesignation', t.from_designation,
@@ -682,16 +686,20 @@ begin
     'employment', coalesce(nullif(i->>'employment', ''), existing.employment, 'Permanent'),
     'probationMonths', coalesce(nullif(i->>'probationMonths', '')::int, existing.probation_months),
     'gender', coalesce(i->>'gender', existing.gender, ''), 'district', app.norm(coalesce(i->>'district', existing.district, '')),
-    'traineeId', btrim(coalesce(i->>'traineeId', existing.trainee_id, '')));
+    'traineeId', btrim(coalesce(i->>'traineeId', existing.trainee_id, '')),
+    'trainingStart', coalesce(i->>'trainingStart', app.ymd(existing.training_start), ''), 'trainingEnd', coalesce(i->>'trainingEnd', app.ymd(existing.training_end), ''),
+    'contractEnd', coalesce(i->>'contractEnd', app.ymd(existing.contract_end), ''), 'confirmedOn', coalesce(i->>'confirmedOn', app.ymd(existing.confirmed_on), ''));
   if v->>'gender' not in ('', 'Male', 'Female') then perform app.fail('Choose Male or Female.'); end if;
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
   -- v2.4: PME / PMF only for the designations that carry it; trainees never; everyone else may stay untagged
   if v->>'designation' = 'Trainee' then
-    v := v || jsonb_build_object('program', '', 'employment', 'Probation', 'probationMonths', coalesce((v->>'probationMonths')::int, 6));
+    v := v || jsonb_build_object('program', '', 'employment', 'Trainee');
+  elsif v->>'employment' = 'Trainee' then
+    perform app.fail('Only a Trainee can be in training. Choose Permanent, Probation or Contractual.');
   end if;
-  if v->>'program' not in ('', 'PME', 'PMF') then v := v || jsonb_build_object('program', ''); end if;
+  if v->>'program' not in ('', 'PME', 'PMF', 'UNITED') then v := v || jsonb_build_object('program', ''); end if;
   if v->>'program' = '' and app.needs_program(v->>'designation') then perform app.fail('Choose PME or PMF for a ' || (v->>'designation') || '.'); end if;
   -- only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
   if v->>'dob' = '' and app.role_for(v->>'designation', o.type) <> 'Staff' and (existing.id is null or existing.designation <> v->>'designation') then
@@ -705,7 +713,23 @@ begin
     d := (v->>'joinedOn')::date;
     if d < date '1970-01-01' or d > (now() at time zone 'Asia/Dhaka')::date + 60 then perform app.fail('Check the joining date.'); end if;
   end if;
-  if v->>'employment' not in ('Permanent', 'Probation') then perform app.fail('Choose Permanent or Probation.'); end if;
+  if v->>'employment' not in ('Permanent', 'Probation', 'Trainee', 'Contractual') then perform app.fail('Choose Permanent, Probation or Contractual.'); end if;
+  -- v2.4.8: a trainee has real training dates (3 months unless set); a contract has an end date; Permanent Date is optional
+  if v->>'employment' = 'Trainee' then
+    if v->>'trainingStart' = '' then v := v || jsonb_build_object('trainingStart', v->>'joinedOn'); end if;
+    if v->>'trainingStart' = '' then perform app.fail('The training start date is needed.'); end if;
+    if v->>'trainingEnd' = '' then v := v || jsonb_build_object('trainingEnd', app.ymd(((v->>'trainingStart')::date + interval '3 months')::date)); end if;
+    if (v->>'trainingEnd')::date <= (v->>'trainingStart')::date then perform app.fail('The training must end after it starts.'); end if;
+  else
+    v := v || jsonb_build_object('trainingStart', '', 'trainingEnd', '');
+  end if;
+  if v->>'employment' = 'Contractual' then
+    if v->>'contractEnd' = '' then perform app.fail('The contract end date is needed.'); end if;
+    if v->>'joinedOn' <> '' and (v->>'contractEnd')::date < (v->>'joinedOn')::date then perform app.fail('The contract cannot end before the joining date.'); end if;
+  else
+    v := v || jsonb_build_object('contractEnd', '');
+  end if;
+  if v->>'employment' <> 'Permanent' then v := v || jsonb_build_object('confirmedOn', ''); end if;
   if v->>'employment' = 'Probation' then
     if coalesce((v->>'probationMonths')::int, 0) not between 1 and 24 then perform app.fail('The probation period is 1 to 24 months.'); end if;
     if v->>'joinedOn' = '' then perform app.fail('The joining date is needed to count the probation period.'); end if;
@@ -758,11 +782,23 @@ begin
   end if;
   -- probation can only be set or changed by HO HRM (or by the confirmation itself)
   if a.role <> 'Admin' then
-    v := v || jsonb_build_object('employment', cur.employment, 'probationMonths', cur.probation_months);
-  elsif cur.employment <> v->>'employment' or cur.probation_months is distinct from (v->>'probationMonths')::int then
-    ch := ch || jsonb_build_object('field', 'Employment',
-      'from', cur.employment || coalesce(' (' || cur.probation_months || ' months)', ''),
-      'to', (v->>'employment') || coalesce(' (' || (v->>'probationMonths') || ' months)', ''));
+    v := v || jsonb_build_object('employment', cur.employment, 'probationMonths', cur.probation_months,
+      'trainingStart', coalesce(app.ymd(cur.training_start), ''), 'trainingEnd', coalesce(app.ymd(cur.training_end), ''),
+      'contractEnd', coalesce(app.ymd(cur.contract_end), ''), 'confirmedOn', coalesce(app.ymd(cur.confirmed_on), ''));
+  else
+    if cur.employment <> v->>'employment' or cur.probation_months is distinct from (v->>'probationMonths')::int then
+      ch := ch || jsonb_build_object('field', 'Employment',
+        'from', cur.employment || coalesce(' (' || cur.probation_months || ' months)', ''),
+        'to', (v->>'employment') || coalesce(' (' || (v->>'probationMonths') || ' months)', ''));
+    end if;
+    if coalesce(app.ymd(cur.training_start), '') <> v->>'trainingStart' then
+      ch := ch || jsonb_build_object('field', 'Training start', 'from', app.fmt_date(cur.training_start), 'to', app.fmt_date(nullif(v->>'trainingStart', '')::date)); end if;
+    if coalesce(app.ymd(cur.training_end), '') <> v->>'trainingEnd' then
+      ch := ch || jsonb_build_object('field', 'Training end', 'from', app.fmt_date(cur.training_end), 'to', app.fmt_date(nullif(v->>'trainingEnd', '')::date)); end if;
+    if coalesce(app.ymd(cur.contract_end), '') <> v->>'contractEnd' then
+      ch := ch || jsonb_build_object('field', 'Contract end', 'from', app.fmt_date(cur.contract_end), 'to', app.fmt_date(nullif(v->>'contractEnd', '')::date)); end if;
+    if coalesce(app.ymd(cur.confirmed_on), '') <> v->>'confirmedOn' and v->>'employment' = 'Permanent' then
+      ch := ch || jsonb_build_object('field', 'Permanent date', 'from', app.fmt_date(cur.confirmed_on), 'to', app.fmt_date(nullif(v->>'confirmedOn', '')::date)); end if;
   end if;
   if jsonb_array_length(ch) = 0 then return; end if;
   -- v2.4: HO HRM hears about changes to personal details (name, Staff ID, date of birth, joining date, designation)
@@ -777,9 +813,17 @@ begin
     prev_staff_id = case when cur.staff_id <> v->>'staffId' then cur.staff_id else cur.prev_staff_id end,
     employment = v->>'employment', probation_months = (v->>'probationMonths')::int,
     probation_end = case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
-    confirmed_on = case when v->>'employment' = 'Probation' then null else cur.confirmed_on end,
+    confirmed_on = case when v->>'employment' = 'Permanent' then nullif(v->>'confirmedOn', '')::date end,
+    training_start = nullif(v->>'trainingStart', '')::date, training_end = nullif(v->>'trainingEnd', '')::date,
+    contract_end = nullif(v->>'contractEnd', '')::date,
     updated_at = now(), updated_by = app.actor_label(a)
   where id = cur.id returning * into nxt;
+  -- v2.4.8: a new training / probation end (an extension) replaces the open confirmation; the next one opens on time
+  update app.requests set status = 'Cancelled', decided_by = app.actor_label(a), decided_at = now(),
+      decision_note = case when nxt.employment = 'Trainee' then 'Training end date changed' else 'No longer due' end
+    where kind = 'CONFIRM' and status = 'Pending' and staff_ref = nxt.id
+      and (nxt.employment not in ('Probation', 'Trainee')
+        or payload->>'probationEnd' is distinct from app.ymd(case when nxt.employment = 'Trainee' then nxt.training_end else nxt.probation_end end));
   if cur.staff_id <> nxt.staff_id then
     update app.users set username = app.unique_username(nxt.staff_id) where staff_ref = cur.id;
   end if;
@@ -1092,7 +1136,7 @@ create function app.req_text(r app.requests) returns text language sql stable as
     when 'LEAVE' then lower(coalesce(r.payload->>'category', 'leave')) || ' (' || coalesce(r.payload->>'type', '') || ') for ' || r.name || ' (' || r.staff_id || '), '
       || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '') || ': ' || app.fmt_date((r.payload->>'from')::date) || ' to ' || app.fmt_date((r.payload->>'to')::date)
     when 'CONFIRM' then 'confirmation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
-      || ' — probation ends ' || app.fmt_date((r.payload->>'probationEnd')::date)
+      || case when r.payload->>'training' = 'true' then ' — training ends ' else ' — probation ends ' end || app.fmt_date((r.payload->>'probationEnd')::date)
     when 'REJOIN' then 'rejoining of ' || r.name || ' (' || r.staff_id || ') at ' || coalesce((select app.label(o) from app.offices o where o.id = coalesce(r.to_office_id, r.office_id)), '')
       || ' from ' || app.fmt_date((r.payload->>'date')::date)
     when 'STAFFID' then 'Staff ID change for ' || r.name || ': ' || coalesce(r.payload->>'from', '') || ' → ' || coalesce(r.payload->>'to', '')
@@ -1277,11 +1321,13 @@ create function app.do_hire(a app.actor, o app.offices, v jsonb) returns app.sta
 declare s app.staff; r text;
 begin
   insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, joined_on, employment, probation_months, probation_end,
-    gender, district, trainee_id, created_by, updated_by)
+    gender, district, trainee_id, training_start, training_end, contract_end, confirmed_on, created_by, updated_by)
   values (v->>'staffId', v->>'name', v->>'designation', v->>'program', coalesce(v->>'remarks', ''), o.id, nullif(coalesce(v->>'dob', ''), '')::date,
     nullif(coalesce(v->>'joinedOn', ''), '')::date, coalesce(v->>'employment', 'Permanent'), (v->>'probationMonths')::int,
     case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
-    coalesce(v->>'gender', ''), coalesce(v->>'district', ''), coalesce(v->>'traineeId', ''), app.actor_label(a), app.actor_label(a))
+    coalesce(v->>'gender', ''), coalesce(v->>'district', ''), coalesce(v->>'traineeId', ''),
+    nullif(coalesce(v->>'trainingStart', ''), '')::date, nullif(coalesce(v->>'trainingEnd', ''), '')::date,
+    nullif(coalesce(v->>'contractEnd', ''), '')::date, nullif(coalesce(v->>'confirmedOn', ''), '')::date, app.actor_label(a), app.actor_label(a))
   returning * into s;
   insert into app.users (id, username, full_name, staff_ref) values ('u-' || s.id, app.unique_username(s.staff_id), s.name, s.id);
   perform app.stamp(o.id, a);
@@ -1595,7 +1641,7 @@ begin
       lv := app.do_leave(a, cur, o, r.payload, false);
       res := lv.id::text;
     elsif r.kind = 'CONFIRM' then
-      if cur.employment <> 'Probation' then perform app.fail(r.name || ' is already permanent.'); end if;
+      if cur.employment not in ('Probation', 'Trainee') then perform app.fail(r.name || ' is already permanent.'); end if;
       -- a trainee gets their new designation (and PME / PMF where it applies) when HO HRM confirms
       nd := cur.designation; np := cur.program;
       if cur.designation = 'Trainee' and adm then
@@ -1603,7 +1649,7 @@ begin
         np := coalesce(p_new->>'program', '');
         if nd = '' or nd = 'Trainee' then perform app.fail('Choose the designation ' || cur.name || ' gets on confirmation.'); end if;
         if not app.allowed_designation(o, nd) then perform app.fail('"' || nd || '" is not on the ' || o.type || ' designation list.'); end if;
-        if np not in ('', 'PME', 'PMF') then np := ''; end if;
+        if np not in ('', 'PME', 'PMF', 'UNITED') then np := ''; end if;
         if np = '' and app.needs_program(nd) then perform app.fail('Choose PME or PMF for a ' || nd || '.'); end if;
         if not app.needs_program(nd) then np := ''; end if;
         update app.requests set payload = payload || jsonb_build_object('newDesignation', nd, 'newProgram', np, 'oldDesignation', cur.designation) where id = r.id returning * into r;
@@ -1612,8 +1658,10 @@ begin
         updated_at = now(), updated_by = app.actor_label(a)
         where id = cur.id returning * into cur;
       perform app.stamp(o.id, a);
-      perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Probation', 'to', 'Permanent')),
-        'Confirmed. Probation was ' || coalesce(cur.probation_months::text, '?') || ' months (ended ' || app.fmt_date(cur.probation_end) || ').', r.id::text);
+      perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment',
+          'from', case when r.payload->>'training' = 'true' then 'Trainee' else 'Probation' end, 'to', 'Permanent')),
+        case when r.payload->>'training' = 'true' then 'Confirmed after training (ended ' || app.fmt_date(cur.training_end) || ').'
+          else 'Confirmed. Probation was ' || coalesce(cur.probation_months::text, '?') || ' months (ended ' || app.fmt_date(cur.probation_end) || ').' end, r.id::text);
       res := cur.id::text;
     else
       cur := app.do_remove(a, cur, r.payload->>'reason', r.payload->>'note', (r.payload->>'date')::date);
@@ -1659,7 +1707,7 @@ begin
         steps = (select jsonb_agg(case when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded') else st end order by i)
           from jsonb_array_elements(r.steps) with ordinality e(st, i))
       where id = r.id returning * into r;
-      perform app.notify_all(r, app.actor_label(a) || ' did not confirm ' || r.name || ' (' || r.staff_id || '). Stays on probation · ' || n, a);
+      perform app.notify_all(r, app.actor_label(a) || ' did not confirm ' || r.name || ' (' || r.staff_id || '). Stays ' || case when r.payload->>'training' = 'true' then 'in training' else 'on probation' end || ' · ' || n, a);
       return;
     end if;
     if not p_approve then
@@ -1683,7 +1731,7 @@ begin
       steps = (select jsonb_agg(case when st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Rejected', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
         when st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded') else st end order by i) from jsonb_array_elements(r.steps) with ordinality e(st, i))
     where id = r.id returning * into r;
-    perform app.notify_all(r, 'HO HRM rejected the ' || app.req_text(r) || case when r.kind = 'CONFIRM' then '. Stays on probation' else '' end
+    perform app.notify_all(r, 'HO HRM rejected the ' || app.req_text(r) || case when r.kind = 'CONFIRM' then '. Stays ' || case when r.payload->>'training' = 'true' then 'in training' else 'on probation' end else '' end
       || case when n <> '' then ' · ' || n else '' end, a);
     perform app.log(a, 'REQUEST', o, null, '[]', 'Rejected: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
     return;
@@ -1762,12 +1810,12 @@ begin
       if cur.status <> 'Active' then perform app.fail(cur.name || ' is no longer active; nothing to undo.'); end if;
       cur := app.do_remove(a, cur, 'Added by mistake', 'New hire undone by HO HRM', (now() at time zone 'Asia/Dhaka')::date);
     elsif r.kind = 'CONFIRM' then
-      update app.staff set employment = 'Probation', confirmed_on = null,
+      update app.staff set employment = case when r.payload->>'training' = 'true' then 'Trainee' else 'Probation' end, confirmed_on = null,
         designation = coalesce(nullif(r.payload->>'oldDesignation', ''), designation),
         program = case when r.payload ? 'oldDesignation' then '' else program end,
         updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
       perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Permanent', 'to', 'Probation')),
-        'Confirmation undone by HO HRM. Back on probation.', r.id::text);
+        case when r.payload->>'training' = 'true' then 'Confirmation undone by HO HRM. Back in training.' else 'Confirmation undone by HO HRM. Back on probation.' end, r.id::text);
     else
       if cur.status <> 'Removed' then perform app.fail(cur.name || ' is already back on the roster.'); end if;
       if not o.is_active then perform app.fail('The office is closed; reopen it first.'); end if;
@@ -1877,26 +1925,30 @@ end $$;
 /** Opens the confirmation request for everyone whose probation ends within 30 days (once per probation period).
     Runs when anyone loads the site, and from the keep-alive job. */
 create function app.sweep_probations() returns int language plpgsql as $$
-declare x record; o app.offices; r app.requests; sys app.actor; n int := 0;
+declare x record; o app.offices; r app.requests; sys app.actor; n int := 0; tr boolean; due date;
 begin
-  if not exists (select 1 from app.staff where status = 'Active' and employment = 'Probation' and probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30) then
+  -- v2.4.8: trainees too — their confirmation opens 15 days before the training ends (probation: 30 days)
+  if not exists (select 1 from app.staff where status = 'Active' and ((employment = 'Probation' and probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30)
+      or (employment = 'Trainee' and training_end <= (now() at time zone 'Asia/Dhaka')::date + 15))) then
     return 0;
   end if;
   perform pg_advisory_xact_lock(424242);
   sys := row('system', 'system', 'System', 'System', null, null, null, null, false, '{}'::text[])::app.actor;
   for x in select s.* from app.staff s
-      where s.status = 'Active' and s.employment = 'Probation' and s.probation_end is not null
-        and s.probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30
-        and not exists (select 1 from app.requests q where q.kind = 'CONFIRM' and q.staff_ref = s.id and q.status <> 'Undone'
-          and q.payload->>'probationEnd' = app.ymd(s.probation_end)) loop
+      where s.status = 'Active'
+        and ((s.employment = 'Probation' and s.probation_end <= (now() at time zone 'Asia/Dhaka')::date + 30) or (s.employment = 'Trainee' and s.training_end <= (now() at time zone 'Asia/Dhaka')::date + 15))
+        and not exists (select 1 from app.requests q where q.kind = 'CONFIRM' and q.staff_ref = s.id and q.status not in ('Undone', 'Cancelled')
+          and q.payload->>'probationEnd' = app.ymd(case when s.employment = 'Trainee' then s.training_end else s.probation_end end)) loop
+    tr := x.employment = 'Trainee';
+    due := case when tr then x.training_end else x.probation_end end;
     select * into o from app.offices where id = x.office_id;
     insert into app.requests (kind, staff_ref, staff_id, name, designation, program, office_id, payload, steps, created_by)
     values ('CONFIRM', x.id, x.staff_id, x.name, x.designation, x.program, o.id,
-      jsonb_build_object('probationEnd', app.ymd(x.probation_end), 'joinedOn', app.ymd(x.joined_on), 'months', x.probation_months,
-        'formDue', app.ymd(x.probation_end - 7)),
-      app.chain('CONFIRM', o), 'System (probation ends ' || app.fmt_date(x.probation_end) || ')')
+      jsonb_build_object('probationEnd', app.ymd(due), 'joinedOn', app.ymd(x.joined_on), 'months', case when tr then null else x.probation_months end,
+        'training', tr, 'trainingStart', app.ymd(x.training_start), 'formDue', app.ymd(due - 7)),
+      app.chain('CONFIRM', o), 'System (' || case when tr then 'training' else 'probation' end || ' ends ' || app.fmt_date(due) || ')')
     returning * into r;
-    perform app.notify_all(r, 'Confirmation due: ' || app.req_text(r) || '.', sys);
+    perform app.notify_all(r, case when tr then 'Training ends in 15 days: ' else 'Confirmation due: ' end || app.req_text(r) || '.', sys);
     n := n + 1;
   end loop;
   return n;
@@ -1910,14 +1962,16 @@ begin
   if not (a.role = 'Admin' or app.matches(a, 'HO_CONFIRM', null)) then perform app.fail('Only the Confirmation admin or HO HRM can do this.'); end if;
   select * into st from app.staff where id = p_ref;
   if st.id is null or st.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
-  if st.employment <> 'Probation' then perform app.fail(st.name || ' is not on probation.'); end if;
+  if st.employment not in ('Probation', 'Trainee') then perform app.fail(st.name || ' is not on probation or in training.'); end if;
   if exists (select 1 from app.requests q where q.kind = 'CONFIRM' and q.status = 'Pending' and q.staff_ref = st.id) then
     perform app.fail('A confirmation for ' || st.name || ' is already open.');
   end if;
   select * into o from app.offices where id = st.office_id;
   r := app.new_request(a, 'CONFIRM', st, o, null,
-    jsonb_build_object('probationEnd', app.ymd(st.probation_end), 'joinedOn', app.ymd(st.joined_on), 'months', st.probation_months,
-      'formDue', app.ymd(greatest(st.probation_end - 7, (now() at time zone 'Asia/Dhaka')::date + 7))),
+    jsonb_build_object('probationEnd', app.ymd(case when st.employment = 'Trainee' then st.training_end else st.probation_end end),
+      'joinedOn', app.ymd(st.joined_on), 'months', case when st.employment = 'Trainee' then null else st.probation_months end,
+      'training', st.employment = 'Trainee', 'trainingStart', app.ymd(st.training_start),
+      'formDue', app.ymd(greatest(case when st.employment = 'Trainee' then st.training_end else st.probation_end end - 7, (now() at time zone 'Asia/Dhaka')::date + 7))),
     app.chain('CONFIRM', o));
   perform app.notify_all(r, 'Confirmation opened by ' || app.actor_label(a) || ': ' || app.req_text(r) || '.', a);
   perform app.log(a, 'REQUEST', o, st, '[]', 'Confirmation opened: ' || app.req_text(r), r.id::text);
@@ -2172,6 +2226,22 @@ begin
   old := o.name;
   update app.offices set name = n where id = o.id returning * into o;
   perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Name', 'from', old, 'to', n)), 'Renamed office');
+end $$;
+
+-- v2.4.8: samity tag (Yes / No / not set) — Admin and HO users only; one or many people at once
+create function public.api_set_samity(p_token text, p_refs uuid[], p_value text) returns int
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); v text := coalesce(p_value, ''); st app.staff; o app.offices; n int := 0;
+begin
+  if a.role not in ('Admin', 'HO') then perform app.fail('Only Admin and Head Office users can set the samity tag.'); end if;
+  if v not in ('', 'Yes', 'No') then perform app.fail('Choose Yes, No or not set.'); end if;
+  for st in select * from app.staff where id = any(p_refs) and samity <> v loop
+    update app.staff set samity = v, updated_at = now(), updated_by = app.actor_label(a) where id = st.id;
+    select * into o from app.offices where id = st.office_id;
+    perform app.log(a, 'EDIT', o, st, jsonb_build_array(jsonb_build_object('field', 'Samity assigned', 'from', st.samity, 'to', v)));
+    n := n + 1;
+  end loop;
+  return n;
 end $$;
 
 -- v2.4.7: branch code (for the monthly roster download)

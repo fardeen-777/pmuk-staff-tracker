@@ -71,10 +71,10 @@ function InactiveList({ kind }: { kind: Kind }) {
       if (q && !s.staffId.includes(q) && !s.name.toLowerCase().includes(q)) return false;
       return true;
     }).sort((a, z) => temp ? (z.removedOn ?? '').localeCompare(a.removedOn ?? '') || a.name.localeCompare(z.name)
-      : (a.probationEnd ?? '9').localeCompare(z.probationEnd ?? '9') || a.name.localeCompare(z.name));
+      : (a.trainingEnd ?? '9').localeCompare(z.trainingEnd ?? '9') || a.name.localeCompare(z.name));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mine, f, model.allOfficeById, temp]);
-  const overdue = temp ? 0 : mine.filter((s) => s.probationEnd && s.probationEnd < todayYmd()).length;
+  const overdue = temp ? 0 : mine.filter((s) => s.trainingEnd && s.trainingEnd < todayYmd()).length;
   const waitingRejoin = temp ? model.requests.filter((r) => r.kind === 'REJOIN' && r.status === 'Pending').length : 0;
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
 
@@ -89,8 +89,8 @@ function InactiveList({ kind }: { kind: Kind }) {
       } : {
         name: 'Trainees',
         title: 'Trainees — not counted in total staff',
-        headers: ['SL', 'Staff ID', 'Name', 'Office', 'Area', 'Region', 'Joining date', 'Probation (months)', 'Probation ends', 'Remarks'],
-        rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.joinedOn ? fmtDate(s.joinedOn) : '', s.probationMonths ?? '', s.probationEnd ? fmtDate(s.probationEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]; }),
+        headers: ['SL', 'Staff ID', 'Name', 'Office', 'Area', 'Region', 'Joining date', 'Training start', 'Training ends', 'Remarks'],
+        rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.joinedOn ? fmtDate(s.joinedOn) : '', s.trainingStart ? fmtDate(s.trainingStart) : '', s.trainingEnd ? fmtDate(s.trainingEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]; }),
         textCols: [1],
       },
       { name: 'By Region', headers: ['Region', temp ? 'Temporarily resigned' : 'Trainees'], rows: [...allRegions.map((n) => [short(n), totals[n] ?? 0]), ['Total', country]] },
@@ -106,7 +106,7 @@ function InactiveList({ kind }: { kind: Kind }) {
         <Stat label="In the country" value={country} sub={temp ? 'temporarily resigned' : 'trainees'} />
         {!wide && <Stat label="In your offices" value={mine.length} />}
         {temp ? <Stat label="Rejoin requests waiting" value={waitingRejoin} tone={waitingRejoin ? 'pmf' : undefined} />
-          : <Stat label="Probation ended, not confirmed" value={overdue} tone={overdue ? 'danger' : undefined} />}
+          : <Stat label="Training ended, not confirmed" value={overdue} tone={overdue ? 'danger' : undefined} />}
         <Stat label="Regions" value={Object.values(totals).filter(Boolean).length} sub={`with ${temp ? 'temporary resigns' : 'trainees'}`} />
       </div>
 
@@ -143,7 +143,7 @@ function InactiveList({ kind }: { kind: Kind }) {
               <thead>
                 {temp
                   ? <tr><th className="w-px" /><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Since</th><th>Reason</th></tr>
-                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Probation</th></tr>}
+                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th></tr>}
               </thead>
               <tbody>
                 {rows.map((s) => {
@@ -178,7 +178,7 @@ function InactiveList({ kind }: { kind: Kind }) {
                       <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /></td>
                       {office}
                       <td className="num whitespace-nowrap">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
-                      <td className={cls('min-w-[12rem] text-[13px]', rem.includes('exceeded') ? 'text-danger' : 'text-muted')}>{s.probationMonths ? `${s.probationMonths} months · ` : ''}{rem}</td>
+                      <td className={cls('min-w-[12rem] text-[13px]', rem.includes('not confirmed') ? 'text-danger' : 'text-muted')}>{rem}</td>
                     </tr>
                   );
                 })}

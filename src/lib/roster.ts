@@ -19,7 +19,7 @@ type V = string | null | undefined;
 export interface RosterRow {
   staffId: V; traineeId: V; prevStaffId: V; name: V; designation: V; program: V; gender: V; unitType: V; division: V; region: V; area: V;
   branch: V; branchCode: V; district: V; joinedOn: V; employment: V; trainingStart: V; trainingEnd: V; provisionalStart: V;
-  permanentOn: V; status: V; leaveType: V; leaveReason: V; leaveFrom: V; leaveTo: V; inactiveType: V; inactiveOn: V; inactiveNote: V; remarks: V;
+  permanentOn: V; contractEnd: V; status: V; samity: V; leaveType: V; leaveReason: V; leaveFrom: V; leaveTo: V; inactiveType: V; inactiveOn: V; inactiveNote: V; remarks: V;
 }
 
 /** Last day of a yyyy-mm month. */
@@ -68,8 +68,8 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
     }
     const lv = status === 'Active' ? leaveOn.get(s.id) : undefined;
     if (lv) status = 'On Leave';
-    const trainee = isTrainee(s);
-    const employment = trainee ? 'Trainee' : s.employment === 'Probation' ? 'Provisional' : 'Permanent';
+    const trainee = isTrainee(s) || s.employment === 'Trainee';
+    const employment = trainee ? 'Trainee' : s.employment === 'Probation' ? 'Provisional' : s.employment === 'Contractual' ? 'Contractual' : 'Permanent';
     const region = model.regionById.get(o.regionId);
     const area = o.areaId ? model.areaById.get(o.areaId) : undefined;
     const level = o.type === 'Region Office' ? 'Region' : o.type === 'Area Office' ? 'Area' : 'Branch';
@@ -80,8 +80,9 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
         gender: s.gender, unitType: o.type, division: region?.division, region: region?.name, area: area?.name,
         branch: o.type === 'Branch' ? o.name : '', branchCode: o.type === 'Branch' ? o.code : '', district: s.district, joinedOn: s.joinedOn,
         employment,
-        trainingStart: trainee ? s.joinedOn : '', trainingEnd: trainee ? s.probationEnd : '',
+        trainingStart: trainee ? s.trainingStart || s.joinedOn : '', trainingEnd: trainee ? s.trainingEnd || s.probationEnd : '',
         provisionalStart: employment === 'Provisional' ? s.joinedOn : '', permanentOn: employment === 'Permanent' ? s.confirmedOn : '',
+        contractEnd: employment === 'Contractual' ? s.contractEnd : '', samity: s.samity,
         status,
         leaveType: lv ? (lv.category === 'Maternity leave' ? 'Maternity' : lv.type === 'Paid' ? 'With Pay' : 'Without Pay') : '',
         leaveReason: lv ? (lv.category === 'Accident' ? 'Accidental' : lv.category === 'Others' ? 'Other' : '') : '',
@@ -112,7 +113,7 @@ const COLS: Col[] = [
   ['F', 's', 9, 'designation'], ['G', 's', 9, 'program'], ['H', 's', 9, 'gender'], ['I', 's', 9, 'unitType'], ['J', 's', 9, 'division'],
   ['K', 's', 9, 'region'], ['L', 's', 9, 'area'], ['M', 's', 9, 'branch'], ['N', 's', 10, 'branchCode'], ['O', 's', 9, 'district'],
   ['P', 'd', 11, 'joinedOn'], ['Q', 's', 9, 'employment'], ['R', 'd', 11, 'trainingStart'], ['S', 'd', 11, 'trainingEnd'],
-  ['T', 'd', 11, 'provisionalStart'], ['U', 'd', 11, 'permanentOn'], ['V', 'd', 11, null], ['W', 's', 9, 'status'], ['X', 's', 12, null],
+  ['T', 'd', 11, 'provisionalStart'], ['U', 'd', 11, 'permanentOn'], ['V', 'd', 11, 'contractEnd'], ['W', 's', 9, 'status'], ['X', 's', 12, 'samity'],
   ['Y', 's', 9, 'leaveType'], ['Z', 's', 9, 'leaveReason'], ['AA', 'd', 11, 'leaveFrom'], ['AB', 'd', 11, 'leaveTo'],
 ];
 const TAIL: Col[] = [['AD', 's', 9, 'inactiveType'], ['AE', 'd', 11, 'inactiveOn'], ['AF', 's', 9, 'inactiveNote'], ['AG', 's', 9, 'remarks']];

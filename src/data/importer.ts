@@ -64,6 +64,7 @@ function asProgram(v: unknown): Program | '' {
   const s = normText(v).toUpperCase();
   if (s === 'PME') return 'PME';
   if (s === 'PMF') return 'PMF';
+  if (s === 'UNITED') return 'UNITED';
   if (s === 'COMMON') return ''; // v2.4: no "Common" tag
   return '';
 }

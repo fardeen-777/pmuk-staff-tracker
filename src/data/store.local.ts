@@ -1201,6 +1201,17 @@ export async function addBranch(areaId: string, name: string): Promise<void> {
   await officeAdmin(`Added ${n} to ${ar.name}`, o, [], async (t) => t.put('offices', o), true);
 }
 
+export async function setSamity(refs: string[], value: '' | 'Yes' | 'No'): Promise<number> {
+  const s = await snap();
+  let n = 0;
+  for (const id of refs) {
+    const st = s.staffById.get(id);
+    if (!st || (st.samity ?? '') === value) continue;
+    n++;
+  }
+  if (n) await write(['staff'], async (t) => { refs.forEach((id) => { const st = s.staffById.get(id); if (st) t.put('staff', { ...st, samity: value }); }); return []; });
+  return n;
+}
 export async function setOfficeCode(officeId: string, code: string): Promise<void> {
   const s = await snap();
   const o = s.officeById.get(officeId) ?? fail('Office not found.');

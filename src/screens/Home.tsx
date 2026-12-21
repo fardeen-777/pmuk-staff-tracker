@@ -311,7 +311,7 @@ function RosterDialog({ onClose }: { onClose: () => void }) {
         <Field label="Month" htmlFor="ro-month" hint={ym ? `Statuses as on ${fmtDate(new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).toISOString().slice(0, 10))}` : undefined}>
           <input id="ro-month" type="month" className="input" value={ym} onChange={(e) => setYm(e.target.value)} />
         </Field>
-        <p className="text-xs text-muted">Not on the site, so left for HR: contract dates, Samity Assigned Staff, and Permanent Date for anyone not confirmed through the site.</p>
+        <p className="text-xs text-muted">Permanent Date and Samity Assigned Staff come out empty for anyone they have not been filled in for yet.</p>
       </div>
     </Modal>
   );

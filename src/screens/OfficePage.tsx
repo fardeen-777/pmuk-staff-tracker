@@ -100,7 +100,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
   const counts = {
     total: active.length,
     pme: active.filter((s) => s.program === 'PME').length,
-    pmf: active.filter((s) => s.program === 'PMF').length,
+    pmf: active.filter((s) => s.program === 'PMF' || s.program === 'UNITED').length,
     trainee: trainees.length,
   };
   const needs = (s: Staff) => needsProgram(s.designation, model.designations);
@@ -130,7 +130,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
               name: 'Trainees',
               title: `Trainees at ${model.label(office)} — not counted in total staff`,
               headers: ['SL', 'Staff ID', 'Name', 'Joining date', 'Probation ends', 'Remarks'],
-              rows: trainees.map((s, i) => [i + 1, s.staffId, s.name, s.joinedOn ? fmtDate(s.joinedOn) : '', s.probationEnd ? fmtDate(s.probationEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]),
+              rows: trainees.map((s, i) => [i + 1, s.staffId, s.name, s.joinedOn ? fmtDate(s.joinedOn) : '', s.trainingEnd ? fmtDate(s.trainingEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]),
               textCols: [1],
             }]
           : []),
@@ -567,6 +567,10 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
     joinedOn: staff?.joinedOn ?? '',
     employment: (staff?.employment ?? (staff ? 'Permanent' : '')) as Employment | '',
     probationMonths: (staff?.probationMonths ?? null) as number | null,
+    trainingStart: staff?.trainingStart ?? '',
+    trainingEnd: staff?.trainingEnd ?? '',
+    contractEnd: staff?.contractEnd ?? '',
+    confirmedOn: staff?.confirmedOn ?? '',
     gender: (staff?.gender ?? '') as '' | 'Male' | 'Female',
     district: staff?.district ?? '',
     traineeId: staff?.traineeId ?? '',
@@ -581,7 +585,7 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
   const needsDob = loginDesignation && (!staff || staff.designation !== v.designation);
   const direct = model.me.role === 'Admin';
   const canSetProbation = !staff || direct; // new hires: whoever adds them; afterwards only HO HRM changes it
-  const trainee = isTrainee(v.designation); // v2.4: no PME / PMF, always on probation
+  const trainee = isTrainee(v.designation); // v2.4: no PME / PMF. v2.4.8: employment Trainee with real training dates
   const needP = !!v.designation && needsProgram(v.designation, model.designations);
   const months = v.probationMonths;
 
@@ -596,15 +600,22 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
     designation: !v.designation ? 'Choose a designation.' : '',
     program: needP && !v.program ? 'Choose PME or PMF for this designation.' : '',
     dob: needsDob && !v.dob ? 'Date of birth is required for this designation.' : '',
-    joinedOn: !staff && !v.joinedOn ? 'Joining date is required for a new hire.' : v.employment === 'Probation' && !v.joinedOn ? 'Needed to count the probation.' : '',
-    employment: !v.employment && !trainee ? 'Choose Permanent or Probation.' : '',
-    probationMonths: (v.employment === 'Probation' || trainee) && canSetProbation && (!months || months < 1 || months > 24 || !Number.isInteger(months)) ? 'Probation is 1 to 24 whole months.' : '',
+    joinedOn: !staff && !v.joinedOn ? 'Joining date is required for a new hire.' : v.employment === 'Probation' && !trainee && !v.joinedOn ? 'Needed to count the probation.' : trainee && !v.joinedOn && !v.trainingStart ? 'Needed for the training start.' : '',
+    employment: !v.employment && !trainee ? 'Choose the employment type.' : '',
+    probationMonths: v.employment === 'Probation' && !trainee && canSetProbation && (!months || months < 1 || months > 24 || !Number.isInteger(months)) ? 'Probation is 1 to 24 whole months.' : '',
+    trainingEnd: trainee && canSetProbation && v.trainingEnd && v.trainingEnd <= (v.trainingStart || v.joinedOn) ? 'The training must end after it starts.' : '',
+    contractEnd: !trainee && v.employment === 'Contractual' && canSetProbation && !v.contractEnd ? 'The contract end date is needed.' : '',
     dup: !staff && dups.length > 0 ? 'This Staff ID is already used. Enter the correct Staff ID.' : '',
   };
   const valid = !Object.values(errs).some(Boolean);
 
-  const probation = trainee || v.employment === 'Probation';
-  const payload = { ...v, program: (needP ? v.program : '') as Program | '', employment: (probation ? 'Probation' : v.employment || 'Permanent') as Employment, probationMonths: probation ? v.probationMonths ?? 6 : null };
+  const emp = (trainee ? 'Trainee' : v.employment === 'Trainee' ? '' : v.employment) as Employment | '';
+  const probation = emp === 'Probation';
+  const payload = {
+    ...v, program: (needP ? v.program : '') as Program | '', employment: (emp || 'Permanent') as Employment, probationMonths: probation ? v.probationMonths ?? 6 : null,
+    trainingStart: trainee ? v.trainingStart || v.joinedOn : '', trainingEnd: trainee ? v.trainingEnd : '',
+    contractEnd: emp === 'Contractual' ? v.contractEnd : '', confirmedOn: emp === 'Permanent' ? v.confirmedOn : '',
+  };
   const addNew = () =>
     act(() => store.addStaff(office.id, payload),
       (res) => res.applied ? `${v.name.trim()} added to ${model.label(office)}.` : `${v.name.trim()} sent for validation as a new hire (HR&Admin, the Hiring admin and HO HRM). They appear on the roster once validated.`);
@@ -654,7 +665,7 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
         <div className={cls('grid gap-3', needP && 'sm:grid-cols-[1fr_9rem]')}>
           <Field label={S.designation} htmlFor="f-desig" error={touched && errs.designation}>
             <select id="f-desig" className="input" value={v.designation}
-              onChange={(e) => { const d = e.target.value; setV((x) => ({ ...x, designation: d, ...(isTrainee(d) ? { employment: 'Probation' as Employment, probationMonths: x.probationMonths ?? 6 } : {}) })); }}>
+              onChange={(e) => { const d = e.target.value; setV((x) => ({ ...x, designation: d, ...(isTrainee(d) ? { employment: 'Trainee' as Employment, probationMonths: null } : x.employment === 'Trainee' ? { employment: '' as Employment | '' } : {}) })); }}>
               <option value="">Choose…</option>
               {options.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
@@ -695,11 +706,14 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
           {canSetProbation ? (
             <div className="grid grid-cols-[1fr_6.5rem] gap-2">
               <Field label="Employment" htmlFor="f-emp" error={touched && errs.employment}>
-                <select id="f-emp" className="input" value={trainee ? 'Probation' : v.employment} disabled={trainee}
+                <select id="f-emp" className="input" value={trainee ? 'Trainee' : emp} disabled={trainee}
                   onChange={(e) => { const x = e.target.value as Employment | ''; setV((o) => ({ ...o, employment: x, probationMonths: x === 'Probation' ? o.probationMonths ?? 6 : null })); }}>
-                  <option value="">Choose…</option>
-                  <option value="Permanent">Permanent</option>
-                  <option value="Probation">Probation</option>
+                  {trainee ? <option value="Trainee">Trainee</option> : <>
+                    <option value="">Choose…</option>
+                    <option value="Permanent">Permanent</option>
+                    <option value="Probation">Probation</option>
+                    <option value="Contractual">Contractual</option>
+                  </>}
                 </select>
               </Field>
               {probation && (
@@ -710,11 +724,34 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
               )}
             </div>
           ) : (
-            <Field label="Employment" htmlFor="f-emp-ro" hint={staff?.employment === 'Probation' ? 'Only HO HRM changes probation.' : undefined}>
-              <input id="f-emp-ro" className="input" readOnly value={staff?.employment === 'Probation' ? `Probation — ${staff.probationMonths} months` : 'Permanent'} />
+            <Field label="Employment" htmlFor="f-emp-ro" hint={staff?.employment !== 'Permanent' ? 'Only HO HRM changes this.' : undefined}>
+              <input id="f-emp-ro" className="input" readOnly value={!staff ? '' : staff.employment === 'Probation' ? `Probation — ${staff.probationMonths} months`
+                : staff.employment === 'Trainee' ? `Trainee — until ${staff.trainingEnd ? fmtDate(staff.trainingEnd) : '?'}`
+                : staff.employment === 'Contractual' ? `Contractual — until ${staff.contractEnd ? fmtDate(staff.contractEnd) : '?'}` : 'Permanent'} />
             </Field>
           )}
         </div>
+        {canSetProbation && trainee && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Training start" htmlFor="f-tstart" hint={v.trainingStart ? fmtDate(v.trainingStart) : 'Joining date if left empty'}>
+              <input id="f-tstart" type="date" className="input" value={v.trainingStart} onChange={set('trainingStart')} />
+            </Field>
+            <Field label="Training end" htmlFor="f-tend" error={touched && errs.trainingEnd} hint={v.trainingEnd ? fmtDate(v.trainingEnd) : '3 months after the start if left empty'}>
+              <input id="f-tend" type="date" className="input" value={v.trainingEnd} onChange={set('trainingEnd')} />
+            </Field>
+          </div>
+        )}
+        {canSetProbation && !trainee && emp === 'Contractual' && (
+          <Field label="Contract end date" htmlFor="f-cend" error={touched && errs.contractEnd} hint={v.contractEnd ? fmtDate(v.contractEnd) : undefined}>
+            <input id="f-cend" type="date" className="input" value={v.contractEnd} onChange={set('contractEnd')} />
+          </Field>
+        )}
+        {canSetProbation && !trainee && emp === 'Permanent' && (
+          <Field label="Permanent date (optional)" htmlFor="f-perm" hint={v.confirmedOn ? fmtDate(v.confirmedOn) : 'The date they became permanent'}>
+            <input id="f-perm" type="date" className="input" value={v.confirmedOn} onChange={set('confirmedOn')} />
+          </Field>
+        )}
+        {trainee && <p className="-mt-1 text-xs text-muted">HR&amp;Admin is notified 15 days before the training ends, when the confirmation opens. To extend the training, change the training end date.</p>}
         {probEnd && <p className="-mt-1 text-xs text-muted">Probation ends {fmtDate(probEnd)}. The confirmation opens by itself 30 days before, and the remark shows “On probation” until it is confirmed.{staff && direct && staff.probationEnd && staff.probationEnd !== probEnd && ' A new end date opens a fresh confirmation.'}</p>}
         {staff && !direct && <p className="text-xs text-muted">Changes save at once. HO HRM is told when a name, Staff ID, date of birth, joining date or designation changes.</p>}
         <Field label={`${S.remarks} (optional)`} htmlFor="f-remarks" hint="Leave and resignations have their own buttons on the roster.">

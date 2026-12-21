@@ -125,6 +125,26 @@ export function RemarksDialog({ s, onClose }: { s: Staff; onClose: () => void })
 interface Ev { date: string; title: string; detail?: string; tone: string; status?: string }
 
 /** Work history: offices and designations, leave, probation, confirmation, resignation. Starts at the 4 Dec 2026 import. */
+/** v2.4.8: samity tag — shown to everyone, set by Admin and HO users only. */
+function SamityTag({ s }: { s: Staff }) {
+  const { model } = useApp();
+  const act = useAction();
+  const can = model.me.role === 'Admin' || model.me.role === 'HO';
+  const v = s.samity ?? '';
+  if (!can) return <span className={v ? 'font-medium' : 'text-muted'}>{v || 'Not set'}</span>;
+  return (
+    <span className="inline-flex overflow-hidden rounded-lg border border-line text-xs" role="group" aria-label="Samity assigned">
+      {(['Yes', 'No', ''] as const).map((x) => (
+        <button key={x || 'none'} type="button" aria-pressed={v === x}
+          className={cls('px-2.5 py-1', v === x ? 'bg-brand text-white' : 'hover:bg-surface-2')}
+          onClick={() => v !== x && act(() => store.setSamity([s.id], x), () => `Samity for ${s.name}: ${x || 'not set'}.`)}>
+          {x || 'Not set'}
+        </button>
+      ))}
+    </span>
+  );
+}
+
 export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClose: () => void }) {
   const { model } = useApp();
   const s = model.staff.find((x) => x.id === staffRef);
@@ -174,7 +194,7 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
       : r.kind === 'RESIGN' ? (r.payload.resignType === 'Temporary' ? 'Temporary resignation' : 'Resignation') : r.kind === 'REMOVE' ? `Removed (${r.payload.reason})`
       : r.kind === 'REJOIN' ? `Rejoined${r.toOfficeName ? ` at ${r.toOfficeName}` : ''}` : 'Hired';
     const detail = r.kind === 'RESIGN' ? [r.payload.appliedOn && `applied ${fmtDate(r.payload.appliedOn)}`, r.payload.effectiveOn && `last day ${fmtDate(r.payload.effectiveOn)}`, (r.payload.reasonType || 'Others') + (r.payload.reason ? ` — ${r.payload.reason}` : '')].filter(Boolean).join(' · ')
-      : r.kind === 'CONFIRM' ? `probation ended ${fmtDate(r.payload.probationEnd)}` : r.officeName;
+      : r.kind === 'CONFIRM' ? `${r.payload.training ? 'training' : 'probation'} ended ${fmtDate(r.payload.probationEnd)}` : r.officeName;
     ev.push({ date: when, title, detail, tone: r.kind === 'RESIGN' || r.kind === 'REMOVE' ? 'bg-danger' : 'bg-brand', status: r.status === 'Approved' ? undefined : STATUS_LABEL[r.status] });
   }
   for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'TRANSFER' && x.status === 'Pending'))
@@ -183,6 +203,10 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
     ev.push({ date: r.payload.effectiveDate ?? '', title: `Transfer to ${r.toOfficeName}`, detail: `validated by ${r.decidedBy}, takes effect on this date`, tone: 'bg-pme', status: 'Scheduled' });
   for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind === 'STAFFID' && x.status === 'Approved'))
     ev.push({ date: (r.decidedAt ?? r.createdAt).slice(0, 10), title: `Staff ID changed`, detail: `${r.payload.from} → ${r.payload.to}`, tone: 'bg-line' });
+  if (s.employment === 'Trainee' && s.trainingEnd)
+    ev.push({ date: s.trainingEnd, title: s.trainingEnd < todayYmd() ? 'Training ended — not confirmed yet' : 'Training ends', detail: s.trainingStart ? `started ${fmtDate(s.trainingStart)}` : undefined, tone: 'bg-brand' });
+  if (s.employment === 'Contractual' && s.contractEnd)
+    ev.push({ date: s.contractEnd, title: 'Contract ends', tone: 'bg-line' });
   if (s.employment === 'Probation' && s.probationEnd)
     ev.push({ date: s.probationEnd, title: s.probationEnd < todayYmd() ? 'Probation ended — not confirmed yet' : 'Probation ends', detail: `${s.probationMonths ?? '?'} months`, tone: 'bg-brand' });
   if (s.confirmedOn && !model.requests.some((r) => r.staffRef === s.id && r.kind === 'CONFIRM' && r.status === 'Approved'))
@@ -202,7 +226,9 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
             {(s.gender || s.district) && <><dt className="text-muted">Personal</dt><dd>{[s.gender, s.district && `home district ${s.district}`].filter(Boolean).join(' · ')}</dd></>}
             <dt className="text-muted">Current role</dt>
             <dd><span className="font-medium">{s.designation}</span> {s.program && <ProgramChip p={s.program} />}
-              <span className="ml-1 text-muted">· {s.employment === 'Probation' ? 'On probation' : 'Permanent'}{s.joinedOn && ` · joined ${fmtDate(s.joinedOn)}`}</span></dd>
+              <span className="ml-1 text-muted">· {s.employment === 'Probation' ? 'On probation' : s.employment === 'Trainee' ? 'Trainee' : s.employment === 'Contractual' ? 'Contractual' : 'Permanent'}{s.joinedOn && ` · joined ${fmtDate(s.joinedOn)}`}{s.employment === 'Permanent' && s.confirmedOn && ` · permanent since ${fmtDate(s.confirmedOn)}`}</span></dd>
+            <dt className="text-muted">Samity assigned</dt>
+            <dd><SamityTag s={s} /></dd>
             <dt className="text-muted">{s.status === 'Active' ? 'Office' : 'Last office'}</dt>
             <dd>
               <OfficeLink id={s.officeId} highlight={s.id} tab={s.status === 'Active' ? undefined : 'removed'} className="font-medium" />

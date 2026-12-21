@@ -10,7 +10,7 @@
 export type Role = 'Admin' | 'HO' | 'RM' | 'AM' | 'BM' | 'HRA' | 'Staff';
 export type OfficeType = 'Region Office' | 'Area Office' | 'Branch';
 /** v2.4: "Common" is gone — staff without a tag have ''. Only some designations carry PME / PMF. */
-export type Program = 'PME' | 'PMF' | '';
+export type Program = 'PME' | 'PMF' | 'UNITED' | ''; // v2.4.8: UNITED counts with PMF
 export type DesignationLevel = 'Region' | 'Area' | 'Branch';
 export type StaffStatus = 'Active' | 'Removed';
 /** Resignations go through the Resign button and set the reason "Resigned". Remove is mostly for "Added by mistake". */
@@ -24,7 +24,7 @@ export type ActionType =
 /** HO admin categories (v2.3), ticked per HO User in Admin → Users. */
 export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM';
 export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin' };
-export type Employment = 'Permanent' | 'Probation';
+export type Employment = 'Permanent' | 'Probation' | 'Trainee' | 'Contractual';
 
 export interface Region { id: string; name: string; division?: string }
 export interface Area { id: string; name: string; regionId: string }
@@ -62,6 +62,10 @@ export interface Staff {
   district?: string; // home district
   traineeId?: string;
   prevStaffId?: string; // the Staff ID before the last change
+  trainingStart?: string | null; // v2.4.8
+  trainingEnd?: string | null;
+  contractEnd?: string | null;
+  samity?: '' | 'Yes' | 'No'; // set by Admin / HO only
   removedReason: string | null;
   removedNote: string | null;
   removedOn: string | null; // effective date, yyyy-mm-dd
@@ -307,7 +311,7 @@ export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
   Branch: 'Branch',
 };
 
-export const PROGRAMS: Program[] = ['PME', 'PMF'];
+export const PROGRAMS: Program[] = ['PME', 'PMF', 'UNITED'];
 export const REMOVE_REASONS: RemoveReason[] = ['Added by mistake', 'Terminated', 'Retired', 'Deceased', 'Other'];
 export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
 export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];

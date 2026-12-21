@@ -43,6 +43,7 @@ export function Icon({ name, className = 'h-4 w-4' }: { name: keyof typeof paths
 const progCls: Record<string, string> = {
   PME: 'bg-pme/10 text-pme ring-1 ring-inset ring-pme/30',
   PMF: 'bg-pmf/10 text-pmf ring-1 ring-inset ring-pmf/30',
+  UNITED: 'bg-pmf/10 text-pmf ring-1 ring-inset ring-pmf/30',
 };
 /** PME / PMF tag. No tag: a dash, or a red "Missing" when the designation needs one (`need`). */
 export function ProgramChip({ p, need }: { p: Program | ''; need?: boolean }) {

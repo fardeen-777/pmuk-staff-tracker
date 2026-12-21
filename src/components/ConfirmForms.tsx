@@ -104,7 +104,7 @@ export function OfficeConfirmations({ office, staff }: { office: Office; staff: 
             <li key={r.id} className="grid gap-2 py-2 text-sm sm:grid-cols-[minmax(0,14rem)_1fr]">
               <div className="min-w-0">
                 <div><IdLink staffRef={r.staffRef} staffId={r.staffId} /> · <strong>{r.name}</strong></div>
-                <div className="text-xs text-muted">{r.designation} · probation ends {fmtDate(r.payload.probationEnd)}</div>
+                <div className="text-xs text-muted">{r.designation} · {r.payload.training ? 'training' : 'probation'} ends {fmtDate(r.payload.probationEnd)}</div>
                 <div className={cls('text-xs font-medium', st.tone)}>{st.text}</div>
               </div>
               <FormFiles r={r} compact />

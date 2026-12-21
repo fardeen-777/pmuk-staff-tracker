@@ -29,7 +29,7 @@ export function addTo(c: Counts, s: Staff) {
   if (s.designation === 'Trainee') { c.trainee++; return; }
   c.total++;
   if (s.program === 'PME') { c.pme++; c.pmeBy[grpOf(s.designation)]++; }
-  else if (s.program === 'PMF') { c.pmf++; c.pmfBy[grpOf(s.designation)]++; }
+  else if (s.program === 'PMF' || s.program === 'UNITED') { c.pmf++; c.pmfBy[grpOf(s.designation)]++; }
   else c.common++;
   if (isAccounts(s.designation)) c.acc++;
   else if (isOA(s.designation)) c.oa++;
