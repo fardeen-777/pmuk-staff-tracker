@@ -26,7 +26,7 @@ export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM';
 export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin' };
 export type Employment = 'Permanent' | 'Probation';
 
-export interface Region { id: string; name: string }
+export interface Region { id: string; name: string; division?: string }
 export interface Area { id: string; name: string; regionId: string }
 
 export interface Office {
@@ -40,6 +40,7 @@ export interface Office {
   lastReviewedOn: string | null;
   lastReviewedBy: string | null;
   isActive: boolean;
+  code?: string; // v2.4.7 branch code (roster download)
 }
 
 export interface Staff {
@@ -57,6 +58,10 @@ export interface Staff {
   probationMonths?: number | null; // 3 or 6
   probationEnd?: string | null; // yyyy-mm-dd: joining date + probation months
   confirmedOn?: string | null;
+  gender?: '' | 'Male' | 'Female'; // v2.4.7 roster details
+  district?: string; // home district
+  traineeId?: string;
+  prevStaffId?: string; // the Staff ID before the last change
   removedReason: string | null;
   removedNote: string | null;
   removedOn: string | null; // effective date, yyyy-mm-dd

@@ -567,6 +567,9 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
     joinedOn: staff?.joinedOn ?? '',
     employment: (staff?.employment ?? (staff ? 'Permanent' : '')) as Employment | '',
     probationMonths: (staff?.probationMonths ?? null) as number | null,
+    gender: (staff?.gender ?? '') as '' | 'Male' | 'Female',
+    district: staff?.district ?? '',
+    traineeId: staff?.traineeId ?? '',
   });
   const [touched, setTouched] = useState(false);
   const [dups, setDups] = useState<{ office: string; name: string; designation: string }[]>([]);
@@ -667,6 +670,21 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
         </div>
         <p className="-mt-1 text-xs text-muted">{trainee ? 'Trainees have no PME / PMF tag, are always on probation and are never counted in total staff. HO HRM picks the designation at confirmation.'
           : needP ? 'Pick the program here; never write (PME) or (PMF) inside the designation.' : v.designation ? 'This designation has no PME / PMF tag.' : ''}</p>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Gender" htmlFor="f-gender">
+            <select id="f-gender" className="input" value={v.gender} onChange={set('gender')}>
+              <option value="">Choose…</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+            </select>
+          </Field>
+          <Field label="Home district" htmlFor="f-district">
+            <input id="f-district" className="input" autoComplete="off" value={v.district} onChange={set('district')} />
+          </Field>
+          <Field label="Trainee ID (if any)" htmlFor="f-trainee">
+            <input id="f-trainee" className="input font-mono" inputMode="numeric" autoComplete="off" value={v.traineeId} onChange={set('traineeId')} />
+          </Field>
+        </div>
         <Field label={needsDob ? 'Date of birth' : 'Date of birth (optional)'} htmlFor="f-dob" error={touched && errs.dob} hint={v.dob ? fmtDate(v.dob) : needsDob ? 'Needed for this designation.' : undefined}>
           <input id="f-dob" type="date" className="input" max={todayYmd()} value={v.dob} onChange={set('dob')} />
         </Field>

@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.6 (keeps all data). Works on a v2.0 – v2.4.5 database.
+-- PMUK Staff Tracker — database update to v2.4.7 (keeps all data). Works on a v2.0 – v2.4.6 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -12,9 +12,21 @@
 --         a Staff ID change by anyone but HO HRM waits for HO HRM's validation.
 -- v2.4.6: resignation type (normal / temporary) and reason (personal / financial irregularities / others);
 --         temporarily resigned staff can rejoin (same or another office).
+-- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
+--         for the monthly roster download.
 -- =====================================================================================================
 
 -- ---------------------------------------------------------------------------------------- new columns & tables
+-- drop the old functions first: some use the table row types, which blocks adding columns
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where (n.nspname = 'public' and p.proname like 'api\_%') or (n.nspname = 'app' and p.proname <> '_bump') loop
+    execute format('drop function %s', f.sig);
+  end loop;
+end $$;
+
 alter table app.users drop constraint if exists users_role_check;
 alter table app.users add constraint users_role_check check (role in ('Admin', 'HO', 'RM', 'AM', 'BM', 'HRA', 'Staff'));
 alter table app.users add column if not exists pw_copy bytea;
@@ -57,6 +69,14 @@ create table if not exists app.files (
 );
 create index if not exists files_request_idx on app.files (request_id);
 -- v2.4
+alter table app.regions add column if not exists division text not null default '';
+alter table app.offices add column if not exists code text not null default '';
+alter table app.staff add column if not exists gender text not null default '';
+alter table app.staff add column if not exists district text not null default '';
+alter table app.staff add column if not exists trainee_id text not null default '';
+alter table app.staff add column if not exists prev_staff_id text not null default '';
+alter table app.staff drop constraint if exists staff_gender_check;
+alter table app.staff add constraint staff_gender_check check (gender in ('', 'Male', 'Female'));
 alter table app.staff drop constraint if exists staff_program_check;
 update app.staff set program = '' where program not in ('', 'PME', 'PMF');
 alter table app.staff add constraint staff_program_check check (program in ('', 'PME', 'PMF'));
@@ -338,13 +358,14 @@ end $$;
 create function app.j_office(o app.offices) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', o.id, 'name', o.name, 'type', o.type, 'regionId', o.region_id, 'areaId', o.area_id,
     'lastUpdatedOn', app.iso(o.last_updated_on), 'lastUpdatedBy', o.last_updated_by,
-    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active) $$;
+    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active, 'code', o.code) $$;
 create function app.j_staff(s app.staff) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', s.id, 'staffId', s.staff_id, 'name', s.name, 'designation', s.designation, 'program', s.program,
     'remarks', s.remarks, 'officeId', s.office_id, 'dob', app.ymd(s.dob), 'joinedOn', app.ymd(s.joined_on), 'status', s.status,
     'removedReason', s.removed_reason, 'removedNote', s.removed_note, 'removedOn', app.ymd(s.removed_on), 'removedBy', s.removed_by,
     'createdAt', app.iso(s.created_at), 'createdBy', s.created_by, 'updatedAt', app.iso(s.updated_at), 'updatedBy', s.updated_by,
-    'employment', s.employment, 'probationMonths', s.probation_months, 'probationEnd', app.ymd(s.probation_end), 'confirmedOn', app.ymd(s.confirmed_on)) $$;
+    'employment', s.employment, 'probationMonths', s.probation_months, 'probationEnd', app.ymd(s.probation_end), 'confirmedOn', app.ymd(s.confirmed_on),
+    'gender', s.gender, 'district', s.district, 'traineeId', s.trainee_id, 'prevStaffId', s.prev_staff_id) $$;
 create function app.j_transfer(t app.transfers) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', t.id, 'staffRef', t.staff_ref, 'staffId', t.staff_id, 'name', t.name, 'program', t.program,
     'fromOfficeId', t.from_office_id, 'fromOfficeName', t.from_office_name, 'fromAreaId', t.from_area_id, 'fromRegionId', t.from_region_id, 'fromDesignation', t.from_designation,
@@ -485,7 +506,7 @@ begin
     'me', app.j_actor(a),
     'version', (select value from app.meta where key = 'version'),
     'lastSeq', coalesce((select max(seq) from app.activity where action <> 'LOGIN'), 0),
-    'regions', coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name) order by r.name) from app.regions r), '[]'),
+    'regions', coalesce((select jsonb_agg(jsonb_build_object('id', r.id, 'name', r.name, 'division', r.division) order by r.name) from app.regions r), '[]'),
     'areas', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name, 'regionId', x.region_id) order by x.name) from app.areas x), '[]'),
     'allOffices', coalesce((select jsonb_agg(app.j_office(o)) from app.offices o), '[]'),
     'scopeOfficeIds', coalesce((select jsonb_agg(id) from _scope_offices), '[]'),
@@ -594,7 +615,10 @@ begin
     'remarks', btrim(coalesce(i->>'remarks', '')), 'dob', coalesce(i->>'dob', ''),
     'joinedOn', coalesce(i->>'joinedOn', app.ymd(existing.joined_on), ''),
     'employment', coalesce(nullif(i->>'employment', ''), existing.employment, 'Permanent'),
-    'probationMonths', coalesce(nullif(i->>'probationMonths', '')::int, existing.probation_months));
+    'probationMonths', coalesce(nullif(i->>'probationMonths', '')::int, existing.probation_months),
+    'gender', coalesce(i->>'gender', existing.gender, ''), 'district', app.norm(coalesce(i->>'district', existing.district, '')),
+    'traineeId', btrim(coalesce(i->>'traineeId', existing.trainee_id, '')));
+  if v->>'gender' not in ('', 'Male', 'Female') then perform app.fail('Choose Male or Female.'); end if;
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
@@ -658,6 +682,9 @@ begin
   if cur.designation <> v->>'designation' then ch := ch || jsonb_build_object('field', 'Designation', 'from', cur.designation, 'to', v->>'designation'); end if;
   if cur.program <> v->>'program' then ch := ch || jsonb_build_object('field', 'PME / PMF', 'from', cur.program, 'to', v->>'program'); end if;
   if cur.remarks <> v->>'remarks' then ch := ch || jsonb_build_object('field', 'Remarks', 'from', cur.remarks, 'to', v->>'remarks'); end if;
+  if cur.gender <> v->>'gender' then ch := ch || jsonb_build_object('field', 'Gender', 'from', cur.gender, 'to', v->>'gender'); end if;
+  if cur.district <> v->>'district' then ch := ch || jsonb_build_object('field', 'Home district', 'from', cur.district, 'to', v->>'district'); end if;
+  if cur.trainee_id <> v->>'traineeId' then ch := ch || jsonb_build_object('field', 'Trainee ID', 'from', cur.trainee_id, 'to', v->>'traineeId'); end if;
   if coalesce(app.ymd(cur.dob), '') <> v->>'dob' then
     ch := ch || jsonb_build_object('field', 'Date of birth', 'from', app.fmt_date(cur.dob), 'to', app.fmt_date(nullif(v->>'dob', '')::date));
   end if;
@@ -681,6 +708,8 @@ begin
   end if;
   update app.staff set staff_id = v->>'staffId', name = v->>'name', designation = v->>'designation', program = v->>'program',
     remarks = v->>'remarks', dob = nullif(v->>'dob', '')::date, joined_on = nullif(v->>'joinedOn', '')::date,
+    gender = v->>'gender', district = v->>'district', trainee_id = v->>'traineeId',
+    prev_staff_id = case when cur.staff_id <> v->>'staffId' then cur.staff_id else cur.prev_staff_id end,
     employment = v->>'employment', probation_months = (v->>'probationMonths')::int,
     probation_end = case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
     confirmed_on = case when v->>'employment' = 'Probation' then null else cur.confirmed_on end,
@@ -1111,7 +1140,7 @@ create function app.set_staff_id(a app.actor, cur app.staff, p_new text) returns
 declare o app.offices; old text := cur.staff_id;
 begin
   select * into o from app.offices where id = cur.office_id;
-  update app.staff set staff_id = p_new, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  update app.staff set staff_id = p_new, prev_staff_id = old, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
   update app.users set username = app.unique_username(p_new) where staff_ref = cur.id;
   perform app.stamp(o.id, a);
   perform app.log(a, 'EDIT', o, cur, jsonb_build_array(jsonb_build_object('field', 'Staff ID', 'from', old, 'to', p_new)));
@@ -1183,11 +1212,11 @@ create function app.do_hire(a app.actor, o app.offices, v jsonb) returns app.sta
 declare s app.staff; r text;
 begin
   insert into app.staff (staff_id, name, designation, program, remarks, office_id, dob, joined_on, employment, probation_months, probation_end,
-    created_by, updated_by)
+    gender, district, trainee_id, created_by, updated_by)
   values (v->>'staffId', v->>'name', v->>'designation', v->>'program', coalesce(v->>'remarks', ''), o.id, nullif(coalesce(v->>'dob', ''), '')::date,
     nullif(coalesce(v->>'joinedOn', ''), '')::date, coalesce(v->>'employment', 'Permanent'), (v->>'probationMonths')::int,
     case when v->>'employment' = 'Probation' then (nullif(v->>'joinedOn', '')::date + ((v->>'probationMonths')::int * interval '1 month'))::date end,
-    app.actor_label(a), app.actor_label(a))
+    coalesce(v->>'gender', ''), coalesce(v->>'district', ''), coalesce(v->>'traineeId', ''), app.actor_label(a), app.actor_label(a))
   returning * into s;
   insert into app.users (id, username, full_name, staff_ref) values ('u-' || s.id, app.unique_username(s.staff_id), s.name, s.id);
   perform app.stamp(o.id, a);
@@ -2080,6 +2109,19 @@ begin
   perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Name', 'from', old, 'to', n)), 'Renamed office');
 end $$;
 
+-- v2.4.7: branch code (for the monthly roster download)
+create function public.api_set_office_code(p_token text, p_office_id text, p_code text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices; n text := btrim(coalesce(p_code, '')); old text;
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if n = o.code then return; end if;
+  old := o.code;
+  update app.offices set code = n where id = o.id returning * into o;
+  perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Branch code', 'from', old, 'to', n)), 'Changed branch code');
+end $$;
+
 create function public.api_set_office_active(p_token text, p_office_id text, p_active boolean) returns void
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.require_admin(p_token); o app.offices;
@@ -2262,4 +2304,4 @@ end $$;
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';
 
-select 'Update to v2.4.6 done' as result;
+select 'Update to v2.4.7 done' as result;

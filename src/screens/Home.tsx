@@ -2,7 +2,7 @@ import { CommentDot } from '../components/OfficeExtras';
 import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
-import { NumLink, PageHead, Stat, Icon } from '../components/ui';
+import { Field, Modal, NumLink, PageHead, Stat, Icon } from '../components/ui';
 import { ActivityItem } from '../components/ActivityItem';
 import { activeOffices, countsByOffice, GRP_NAME, sortOffices, sum, updatedSince, type Counts } from '../lib/stats';
 import { isOverdue, KIND_LABEL, OVERDUE_DAYS, waitingForMe } from '../lib/requests';
@@ -165,6 +165,7 @@ function AdminHome() {
   const act = useAction();
   const admin = model.me.role === 'Admin';
   const [feed, setFeed] = useState<Activity[]>([]);
+  const [roster, setRoster] = useState(false);
   useEffect(() => {
     if (admin) store.listActivity({ limit: 15 }).then(setFeed);
   }, [version, admin]);
@@ -191,7 +192,9 @@ function AdminHome() {
   return (
     <>
       {!admin && <WaitingBanner />}
-      <PageHead eyebrow={admin ? 'HO HRM · Admin' : model.me.hoRoles?.length ? model.me.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(' · ') : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`} />
+      <PageHead eyebrow={admin ? 'HO HRM · Admin' : model.me.hoRoles?.length ? model.me.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(' · ') : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`}
+        actions={<button className="btn" onClick={() => setRoster(true)}><Icon name="download" className="h-4 w-4" />Download roster</button>} />
+      {roster && <RosterDialog onClose={() => setRoster(false)} />}
       <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         <Stat label="Total staff" value={t.total.toLocaleString('en-US')} onClick={() => nav({ page: 'summary', tab: 'region' })} />
         <Stat label="PME" value={t.pme.toLocaleString('en-US')} tone="pme" />
@@ -284,5 +287,32 @@ function AdminHome() {
         </div>
       </div>
     </>
+  );
+}
+
+/** v2.4.7: the monthly roster in HR's Employee roster template (HO only). */
+function RosterDialog({ onClose }: { onClose: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const [ym, setYm] = useState(() => new Date().toISOString().slice(0, 7));
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    setBusy(true);
+    const ok = await act(async () => (await import('../lib/roster')).downloadRoster(model, ym), (n) => `Roster downloaded: ${n.toLocaleString('en-US')} people.`);
+    setBusy(false);
+    if (ok) onClose();
+  };
+  return (
+    <Modal title="Download roster" onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy || !ym} onClick={go}>{busy ? 'Preparing…' : 'Download'}</button></>}>
+      <div className="space-y-3 text-sm">
+        <p className="text-muted">The Employee roster template, filled from the site: everyone on the rosters, plus people who left in that month and people temporarily resigned.</p>
+        <Field label="Month" htmlFor="ro-month" hint={ym ? `Statuses as on ${fmtDate(new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).toISOString().slice(0, 10))}` : undefined}>
+          <input id="ro-month" type="month" className="input" value={ym} onChange={(e) => setYm(e.target.value)} />
+        </Field>
+        <p className="text-xs text-muted">Not on the site, so left for HR: contract dates, Samity Assigned Staff, and Permanent Date for anyone not confirmed through the site.</p>
+      </div>
+    </Modal>
   );
 }

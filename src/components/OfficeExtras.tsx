@@ -197,7 +197,9 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
       <div className="space-y-4 text-sm">
         <section className="rounded-md border border-line bg-sunken/40 p-3" aria-label="Profile">
           <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[9rem_1fr]">
-            <dt className="text-muted">Staff ID</dt><dd className="font-mono">{s.staffId}</dd>
+            <dt className="text-muted">Staff ID</dt><dd className="font-mono">{s.staffId}
+              {(s.traineeId || s.prevStaffId) && <span className="ml-2 font-sans text-muted">{[s.traineeId && `Trainee ID ${s.traineeId}`, s.prevStaffId && `previously ${s.prevStaffId}`].filter(Boolean).join(' · ')}</span>}</dd>
+            {(s.gender || s.district) && <><dt className="text-muted">Personal</dt><dd>{[s.gender, s.district && `home district ${s.district}`].filter(Boolean).join(' · ')}</dd></>}
             <dt className="text-muted">Current role</dt>
             <dd><span className="font-medium">{s.designation}</span> {s.program && <ProgramChip p={s.program} />}
               <span className="ml-1 text-muted">· {s.employment === 'Probation' ? 'On probation' : 'Permanent'}{s.joinedOn && ` · joined ${fmtDate(s.joinedOn)}`}</span></dd>

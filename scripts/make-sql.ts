@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.6.sql  existing database (v2.0 – v2.4.5): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.7.sql  existing database (v2.0 – v2.4.6): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.6 (keeps all data). Works on a v2.0 – v2.4.5 database.
+-- PMUK Staff Tracker — database update to v2.4.7 (keeps all data). Works on a v2.0 – v2.4.6 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -54,9 +54,21 @@ const update = `-- =============================================================
 --         a Staff ID change by anyone but HO HRM waits for HO HRM's validation.
 -- v2.4.6: resignation type (normal / temporary) and reason (personal / financial irregularities / others);
 --         temporarily resigned staff can rejoin (same or another office).
+-- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
+--         for the monthly roster download.
 -- =====================================================================================================
 
 -- ---------------------------------------------------------------------------------------- new columns & tables
+-- drop the old functions first: some use the table row types, which blocks adding columns
+do $$
+declare f record;
+begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where (n.nspname = 'public' and p.proname like 'api\\_%') or (n.nspname = 'app' and p.proname <> '_bump') loop
+    execute format('drop function %s', f.sig);
+  end loop;
+end $$;
+
 alter table app.users drop constraint if exists users_role_check;
 alter table app.users add constraint users_role_check check (role in ('Admin', 'HO', 'RM', 'AM', 'BM', 'HRA', 'Staff'));
 alter table app.users add column if not exists pw_copy bytea;
@@ -99,6 +111,14 @@ create table if not exists app.files (
 );
 create index if not exists files_request_idx on app.files (request_id);
 -- v2.4
+alter table app.regions add column if not exists division text not null default '';
+alter table app.offices add column if not exists code text not null default '';
+alter table app.staff add column if not exists gender text not null default '';
+alter table app.staff add column if not exists district text not null default '';
+alter table app.staff add column if not exists trainee_id text not null default '';
+alter table app.staff add column if not exists prev_staff_id text not null default '';
+alter table app.staff drop constraint if exists staff_gender_check;
+alter table app.staff add constraint staff_gender_check check (gender in ('', 'Male', 'Female'));
 alter table app.staff drop constraint if exists staff_program_check;
 update app.staff set program = '' where program not in ('', 'PME', 'PMF');
 alter table app.staff add constraint staff_program_check check (program in ('', 'PME', 'PMF'));
@@ -165,7 +185,7 @@ ${code}
 
 ${reload}
 
-select 'Update to v2.4.6 done' as result;
+select 'Update to v2.4.7 done' as result;
 `;
-writeFileSync('supabase/update-2.4.6.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.6.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.7.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.7.sql', update.length / 1024 | 0, 'KB');

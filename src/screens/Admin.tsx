@@ -349,7 +349,7 @@ function OfficesTab() {
                 <td className="num text-right">{counts.get(o.id)?.total ?? 0}</td>
                 <td>{o.isActive ? <span className="chip bg-ok/10 text-ok">Active</span> : <span className="chip bg-danger-soft text-danger">Deactivated</span>}</td>
                 <td className="whitespace-nowrap text-right">
-                  {admin && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'rename', o })}>Rename</button>}
+                  {admin && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'rename', o })}>{o.type === 'Branch' ? 'Edit' : 'Rename'}</button>}
                   {admin && o.type === 'Branch' && <button className="btn btn-ghost btn-sm" onClick={() => setDlg({ kind: 'move', o })}>Move</button>}
                   {admin && (
                     <button className="btn btn-ghost btn-sm" onClick={() => act(() => store.setOfficeActive(o.id, !o.isActive), o.isActive ? `${o.name} deactivated.` : `${o.name} reactivated.`)}>
@@ -372,6 +372,7 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
   const act = useAction();
   const o = 'o' in dlg ? dlg.o : null;
   const [name, setName] = useState(o?.name ?? '');
+  const [code, setCode] = useState(o?.code ?? '');
   const [regionId, setRegion] = useState(o?.regionId ?? defaultRegion ?? '');
   const [areaId, setArea] = useState(o?.areaId ?? '');
   const areas = model.areas.filter((a) => !regionId || a.regionId === regionId);
@@ -379,12 +380,12 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
     const fn = {
       branch: () => store.addBranch(areaId, name),
       area: () => store.addArea(regionId, name),
-      rename: () => store.renameOffice(o!.id, name),
+      rename: async () => { await store.renameOffice(o!.id, name); if (o!.type === 'Branch' && code.trim() !== (o!.code ?? '')) await store.setOfficeCode(o!.id, code); },
       move: () => store.moveBranch(o!.id, areaId),
     }[dlg.kind];
     if (await act(fn, 'Saved.')) onClose();
   };
-  const title = { branch: 'Add a branch', area: 'Add an Area', rename: `Rename ${o?.name}`, move: `Move ${o?.name}` }[dlg.kind];
+  const title = { branch: 'Add a branch', area: 'Add an Area', rename: `Edit ${o?.name}`, move: `Move ${o?.name}` }[dlg.kind];
   return (
     <Modal title={title} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={run}>Save</button></>}>
       <div className="space-y-3">
@@ -407,6 +408,11 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
         {dlg.kind !== 'move' && (
           <Field label={dlg.kind === 'area' ? 'Area name' : 'Office name'} htmlFor="od-name" hint={dlg.kind === 'branch' ? 'e.g. Babuganj Branch' : dlg.kind === 'area' ? 'e.g. Babuganj Area. Its Area Office is created too.' : undefined}>
             <input id="od-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        )}
+        {dlg.kind === 'rename' && o?.type === 'Branch' && (
+          <Field label="Branch code" htmlFor="od-code" hint="Goes in the monthly roster download.">
+            <input id="od-code" className="input font-mono" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
         )}
         {dlg.kind === 'move' && <p className="text-sm text-muted">Staff stay with the branch. The branch's BM account follows it to the new Area.</p>}

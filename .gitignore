@@ -8,3 +8,4 @@ standalone/
 *.xlsx
 *.xls
 *.csv
+!src/assets/roster-template.xlsx

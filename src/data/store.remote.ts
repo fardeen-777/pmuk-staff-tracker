@@ -406,6 +406,9 @@ export async function addArea(regionId: string, name: string): Promise<void> {
 export async function addBranch(areaId: string, name: string): Promise<void> {
   await act('api_add_branch', { p_area_id: areaId, p_name: name });
 }
+export async function setOfficeCode(officeId: string, code: string): Promise<void> {
+  await act('api_set_office_code', { p_office_id: officeId, p_code: code });
+}
 export async function renameOffice(officeId: string, name: string): Promise<void> {
   await act('api_rename_office', { p_office_id: officeId, p_name: name });
 }

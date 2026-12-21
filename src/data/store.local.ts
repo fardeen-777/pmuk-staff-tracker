@@ -527,6 +527,9 @@ export interface StaffInput {
   joinedOn?: string; // yyyy-mm-dd or ''; required for a new hire
   employment?: Employment;
   probationMonths?: number | null;
+  gender?: '' | 'Male' | 'Female';
+  district?: string;
+  traineeId?: string;
 }
 
 function allowedDesignations(s: Snapshot, o: Office): string[] {
@@ -542,6 +545,9 @@ function validate(s: Snapshot, o: Office, i: StaffInput, existing?: Staff): Staf
     program: i.program,
     remarks: i.remarks.trim(),
     dob: i.dob,
+    gender: i.gender ?? existing?.gender ?? '',
+    district: normText(i.district ?? existing?.district ?? ''),
+    traineeId: (i.traineeId ?? existing?.traineeId ?? '').trim(),
   };
   if (!v.staffId) fail('Staff ID is required.');
   if (!v.name) fail('Name is required.');
@@ -577,6 +583,7 @@ export async function addStaff(officeId: string, input: StaffInput & { force?: b
   const now = nowIso();
   const rec: Staff = {
     id: uuid(), staffId: v.staffId, name: v.name, designation: v.designation, program: v.program, remarks: v.remarks,
+    gender: v.gender, district: v.district, traineeId: v.traineeId,
     officeId, dob: v.dob || null, joinedOn: null, status: 'Active',
     removedReason: null, removedNote: null, removedOn: null, removedBy: null,
     createdAt: now, createdBy: actorLabel(a), updatedAt: now, updatedBy: actorLabel(a),
@@ -613,7 +620,7 @@ export async function updateStaff(ref: string, input: StaffInput): Promise<void>
       if (before !== after) changes.push({ field: FIELD_LABEL[k], from: k === 'dob' ? fmtDate(before) : before, to: k === 'dob' ? fmtDate(after) : after });
     });
     if (!changes.length) return [];
-    const next: Staff = { ...cur, ...v, dob: v.dob || null, joinedOn: v.joinedOn || cur.joinedOn, employment: cur.employment, probationMonths: cur.probationMonths, updatedAt: nowIso(), updatedBy: actorLabel(a) };
+    const next: Staff = { ...cur, ...v, prevStaffId: cur.staffId !== v.staffId ? cur.staffId : cur.prevStaffId, dob: v.dob || null, joinedOn: v.joinedOn || cur.joinedOn, employment: cur.employment, probationMonths: cur.probationMonths, updatedAt: nowIso(), updatedBy: actorLabel(a) };
     t.put('staff', next);
     // a Staff ID change renames the login too
     if (cur.staffId !== next.staffId) {
@@ -1194,6 +1201,13 @@ export async function addBranch(areaId: string, name: string): Promise<void> {
   await officeAdmin(`Added ${n} to ${ar.name}`, o, [], async (t) => t.put('offices', o), true);
 }
 
+export async function setOfficeCode(officeId: string, code: string): Promise<void> {
+  const s = await snap();
+  const o = s.officeById.get(officeId) ?? fail('Office not found.');
+  const n = code.trim();
+  if (n === (o.code ?? '')) return;
+  await officeAdmin('Changed branch code', { ...o, code: n }, [{ field: 'Branch code', from: o.code ?? '', to: n }], async (t) => t.put('offices', { ...o, code: n }));
+}
 export async function renameOffice(officeId: string, name: string): Promise<void> {
   const s = await snap();
   const o = s.officeById.get(officeId) ?? fail('Office not found.');
