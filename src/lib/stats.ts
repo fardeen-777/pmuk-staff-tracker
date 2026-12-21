@@ -26,7 +26,7 @@ export interface Counts { total: number; pme: number; pmf: number; common: numbe
 export const zero = (): Counts => ({ total: 0, pme: 0, pmf: 0, common: 0, missing: 0, trainee: 0, pmeBy: g0(), pmfBy: g0(), acc: 0, oa: 0 });
 
 export function addTo(c: Counts, s: Staff) {
-  if (s.designation === 'Trainee') { c.trainee++; return; }
+  if (s.designation === 'Trainee' || s.employment === 'Trainee') { c.trainee++; return; } // never in staff counts
   c.total++;
   if (s.program === 'PME') { c.pme++; c.pmeBy[grpOf(s.designation)]++; }
   else if (s.program === 'PMF' || s.program === 'UNITED') { c.pmf++; c.pmfBy[grpOf(s.designation)]++; }
