@@ -9,7 +9,7 @@ import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { RejoinDialog } from '../components/StaffDialogs';
 import { isHeadOffice } from '../data/scope';
 import { isTrainee } from '../data/designations';
-import { TEMP_RESIGNED, type Staff } from '../data/types';
+import { isOnHold, type Staff } from '../data/types';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { probationRemark } from '../lib/requests';
 import { downloadXlsx, fileStamp } from '../lib/excel';
@@ -21,13 +21,13 @@ export function InactivePage({ initial }: { initial?: Kind }) {
   const tab: Kind = initial ?? 'trainees';
   const setTab = (t: Kind) => nav({ page: 'inactive', tab: t });
   const trainees = model.staff.filter((s) => s.status === 'Active' && isTrainee(s)).length;
-  const temps = model.staff.filter((s) => s.status === 'Removed' && s.removedReason === TEMP_RESIGNED).length;
+  const temps = model.staff.filter((s) => s.status === 'Removed' && isOnHold(s)).length;
   return (
     <>
-      <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily until they rejoin." />
+      <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily or are suspended, until they rejoin." />
       <Tabs value={tab} onChange={setTab} items={[
         { value: 'trainees', label: <>Trainees <span className="num text-muted">({trainees})</span></> },
-        { value: 'temp', label: <>Temporary resigns <span className="num text-muted">({temps})</span></> },
+        { value: 'temp', label: <>Temporary resigns & suspended <span className="num text-muted">({temps})</span></> },
       ]} />
       <InactiveList key={tab} kind={tab} />
     </>
@@ -43,9 +43,9 @@ function InactiveList({ kind }: { kind: Kind }) {
   const [rejoining, setRejoining] = useState<Staff | null>(null);
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
   const temp = kind === 'temp';
-  const noun = temp ? 'temporarily resigned' : 'trainee';
+  const noun = temp ? 'temporarily resigned or suspended' : 'trainee';
 
-  const mine = useMemo(() => model.staff.filter((s) => temp ? s.status === 'Removed' && s.removedReason === TEMP_RESIGNED : s.status === 'Active' && isTrainee(s)), [model.staff, temp]);
+  const mine = useMemo(() => model.staff.filter((s) => temp ? s.status === 'Removed' && isOnHold(s) : s.status === 'Active' && isTrainee(s)), [model.staff, temp]);
   const officeOf = (s: Staff) => model.allOfficeById.get(s.officeId);
   const regionName = (id?: string | null) => (id ? model.regionById.get(id)?.name.replace(/ Region$/, '') ?? '' : '');
   const areaName = (id?: string | null) => (id ? model.areaById.get(id)?.name ?? '' : '');
@@ -82,7 +82,7 @@ function InactiveList({ kind }: { kind: Kind }) {
     act(() => downloadXlsx(`${temp ? 'Temporary_Resigns' : 'Trainees'}_${fileStamp()}.xlsx`, [
       temp ? {
         name: 'Temporary resigns',
-        title: 'Temporarily resigned — not counted in total staff',
+        title: 'Temporarily resigned or suspended — not counted in total staff',
         headers: ['SL', 'Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'Since', 'Reason'],
         rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, s.designation, s.program, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.removedOn ? fmtDate(s.removedOn) : '', s.removedNote ?? '']; }),
         textCols: [1],
@@ -93,7 +93,7 @@ function InactiveList({ kind }: { kind: Kind }) {
         rows: rows.map((s, i) => { const o = officeOf(s); return [i + 1, s.staffId, s.name, o?.name ?? '', areaName(o?.areaId), regionName(o?.regionId), s.joinedOn ? fmtDate(s.joinedOn) : '', s.trainingStart ? fmtDate(s.trainingStart) : '', s.trainingEnd ? fmtDate(s.trainingEnd) : '', [probationRemark(s), s.remarks].filter(Boolean).join(' · ')]; }),
         textCols: [1],
       },
-      { name: 'By Region', headers: ['Region', temp ? 'Temporarily resigned' : 'Trainees'], rows: [...allRegions.map((n) => [short(n), totals[n] ?? 0]), ['Total', country]] },
+      { name: 'By Region', headers: ['Region', temp ? 'Temporarily resigned / suspended' : 'Trainees'], rows: [...allRegions.map((n) => [short(n), totals[n] ?? 0]), ['Total', country]] },
     ]));
 
   return (
@@ -167,7 +167,7 @@ function InactiveList({ kind }: { kind: Kind }) {
                         <td className="min-w-[10rem]">{s.designation}</td>
                         {office}
                         <td className="num whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
-                        <td className="min-w-[10rem] text-muted">{s.removedNote ?? '—'}</td>
+                        <td className="min-w-[10rem] text-muted">{s.removedReason === 'Suspended' && <span className="chip mr-1 bg-warn-soft text-warn">Suspended</span>}{s.removedNote ?? (s.removedReason === 'Suspended' ? '' : '—')}</td>
                       </tr>
                     );
                   }

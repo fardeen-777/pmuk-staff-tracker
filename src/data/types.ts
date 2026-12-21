@@ -14,10 +14,10 @@ export type Program = 'PME' | 'PMF' | 'UNITED' | ''; // v2.4.8: UNITED counts wi
 export type DesignationLevel = 'Region' | 'Area' | 'Branch';
 export type StaffStatus = 'Active' | 'Removed';
 /** Resignations go through the Resign button and set the reason "Resigned". Remove is mostly for "Added by mistake". */
-export type RemoveReason = 'Added by mistake' | 'Terminated' | 'Retired' | 'Deceased' | 'Other';
+export type RemoveReason = 'Added by mistake' | 'Terminated' | 'Dismissed' | 'Suspended' | 'Retired' | 'Contract Ended' | 'Death' | 'Absconded' | 'Other'; // v2.4.9: HR's Inactive Types
 export type ResignStatus = 'Pending' | 'Validated' | 'Withdrawn';
-export type LeaveType = 'Paid' | 'Unpaid';
-export type LeaveCategory = 'Maternity leave' | 'Accident' | 'Others';
+export type LeaveType = 'Maternity' | 'Sick' | 'Without Pay' | 'With Pay' | 'Earned (Annual)' | 'Casual' | 'Study' | 'Other'; // v2.4.9: HR's roster lists
+export type LeaveCategory = 'Sick' | 'Family' | 'Accidental' | 'Personal' | 'Study' | 'Other'; // the leave reason
 export type ActionType =
   | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
   | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD' | 'REQUEST' | 'CONFIRM' | 'FILE';
@@ -130,6 +130,9 @@ export interface Leave {
 export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID' | 'REJOIN';
 /** v2.4.6: removal reason used for a temporary resignation (the person can rejoin). */
 export const TEMP_RESIGNED = 'Temporarily resigned';
+export const SUSPENDED = 'Suspended';
+/** v2.4.9: people who can come back (Rejoin): temporarily resigned or suspended. */
+export const isOnHold = (s: { removedReason?: string | null }) => s.removedReason === TEMP_RESIGNED || s.removedReason === SUSPENDED;
 /** A step's role: a login role, or an HO admin category (HO_HIRING, HO_TRANSFER, HO_RESIGN, HO_CONFIRM). */
 export type StepRole = Role | `HO_${HoRole}`;
 /** Scheduled (v2.4.3): validated, waits for its effective date. */
@@ -312,9 +315,9 @@ export const OFFICE_LEVEL: Record<OfficeType, DesignationLevel> = {
 };
 
 export const PROGRAMS: Program[] = ['PME', 'PMF', 'UNITED'];
-export const REMOVE_REASONS: RemoveReason[] = ['Added by mistake', 'Terminated', 'Retired', 'Deceased', 'Other'];
-export const LEAVE_TYPES: LeaveType[] = ['Paid', 'Unpaid'];
-export const LEAVE_CATEGORIES: LeaveCategory[] = ['Maternity leave', 'Accident', 'Others'];
+export const REMOVE_REASONS: RemoveReason[] = ['Added by mistake', 'Terminated', 'Dismissed', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other'];
+export const LEAVE_TYPES: LeaveType[] = ['Maternity', 'Sick', 'Without Pay', 'With Pay', 'Earned (Annual)', 'Casual', 'Study', 'Other'];
+export const LEAVE_CATEGORIES: LeaveCategory[] = ['Sick', 'Family', 'Accidental', 'Personal', 'Study', 'Other'];
 
 export const ROLE_LABEL: Record<Role, string> = {
   Admin: 'Admin (HO HRM)',

@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.8.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.9.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.8 (keeps all data). Works on a v2.0 – v2.4.7 database.
+-- PMUK Staff Tracker — database update to v2.4.9 (keeps all data). Works on a v2.0 – v2.4.8 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -56,6 +56,7 @@ const update = `-- =============================================================
 --         temporarily resigned staff can rejoin (same or another office).
 -- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
 --         for the monthly roster download.
+-- v2.4.9: leave type / reason use HR's roster lists; removal reasons = HR's Inactive Types (Deceased → Death); Suspended can rejoin.
 -- v2.4.8: employment Trainee (real training dates; confirmation opens 15 days before the end) and Contractual (contract end);
 --         Permanent date editable; samity tag; program UNITED.
 -- =====================================================================================================
@@ -125,6 +126,26 @@ alter table app.staff drop constraint if exists staff_samity_check;
 alter table app.staff add constraint staff_samity_check check (samity in ('', 'Yes', 'No'));
 alter table app.staff drop constraint if exists staff_employment_check;
 alter table app.staff add constraint staff_employment_check check (employment in ('Permanent', 'Probation', 'Trainee', 'Contractual'));
+-- v2.4.9: leave type / reason become HR's roster lists (Paid → With Pay, Unpaid → Without Pay; Maternity leave → Maternity; reasons
+--         Accident → Accidental, Others → Other, Maternity → Family). Pending / past leave requests are converted the same way.
+alter table app.leaves drop constraint if exists leaves_type_check;
+alter table app.leaves drop constraint if exists leaves_category_check;
+create function app._lv_type(t text, c text) returns text language sql immutable as $$
+  select case when c = 'Maternity leave' then 'Maternity' when t = 'Paid' then 'With Pay' when t = 'Unpaid' then 'Without Pay' else t end $$;
+create function app._lv_reason(c text) returns text language sql immutable as $$
+  select case c when 'Maternity leave' then 'Family' when 'Accident' then 'Accidental' when 'Others' then 'Other' else c end $$;
+update app.leaves set type = app._lv_type(type, category), category = app._lv_reason(category) where type in ('Paid', 'Unpaid');
+update app.requests set payload = payload || jsonb_build_object('type', app._lv_type(payload->>'type', payload->>'category'), 'category', app._lv_reason(payload->>'category'))
+  where kind = 'LEAVE' and payload->>'type' in ('Paid', 'Unpaid');
+update app.requests set payload = jsonb_set(payload, '{prev}', (payload->'prev') || jsonb_build_object('type', app._lv_type(payload->'prev'->>'type', payload->'prev'->>'category'),
+    'category', app._lv_reason(payload->'prev'->>'category')))
+  where kind = 'LEAVE' and payload->'prev'->>'type' in ('Paid', 'Unpaid');
+drop function app._lv_type(text, text);
+drop function app._lv_reason(text);
+alter table app.leaves add constraint leaves_type_check check (type in ('Maternity', 'Sick', 'Without Pay', 'With Pay', 'Earned (Annual)', 'Casual', 'Study', 'Other'));
+alter table app.leaves add constraint leaves_category_check check (category in ('Sick', 'Family', 'Accidental', 'Personal', 'Study', 'Other'));
+update app.staff set removed_reason = 'Death' where removed_reason = 'Deceased';
+
 -- v2.4.8: trainees were kept on "probation"; their probation end becomes the training end
 update app.staff set employment = 'Trainee', training_start = coalesce(training_start, joined_on), training_end = coalesce(training_end, probation_end),
   probation_months = null, probation_end = null where designation = 'Trainee' and employment = 'Probation';
@@ -197,7 +218,7 @@ ${code}
 
 ${reload}
 
-select 'Update to v2.4.8 done' as result;
+select 'Update to v2.4.9 done' as result;
 `;
-writeFileSync('supabase/update-2.4.8.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.8.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.9.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.9.sql', update.length / 1024 | 0, 'KB');

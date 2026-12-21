@@ -187,7 +187,7 @@ export function PersonTimeline({ staffRef, onClose }: { staffRef: string; onClos
   for (const t of transfers)
     ev.push({ date: t.effectiveDate, title: `Transferred to ${t.toOfficeName}`, detail: `from ${t.fromOfficeName}${t.toDesignation !== t.fromDesignation ? ` · ${t.fromDesignation} → ${t.toDesignation}` : ` · ${t.toDesignation}`}${t.orderRef ? ` · order ${t.orderRef}` : ''}`, tone: 'bg-pme', status: t.undoneAt ? 'Undone' : undefined });
   for (const l of model.leaves.filter((x) => x.staffRef === s.id))
-    ev.push({ date: l.from, title: `${l.category} (${l.type})`, detail: `${fmtDate(l.from)} – ${fmtDate(l.to)} · ${leaveDays(l)} days${l.note ? ` · ${l.note}` : ''}`, tone: 'bg-warn', status: l.cancelled ? 'Cancelled' : leaveStatus(l) === 'On leave now' ? 'Now' : undefined });
+    ev.push({ date: l.from, title: `${l.type} leave (${l.category})`, detail: `${fmtDate(l.from)} – ${fmtDate(l.to)} · ${leaveDays(l)} days${l.note ? ` · ${l.note}` : ''}`, tone: 'bg-warn', status: l.cancelled ? 'Cancelled' : leaveStatus(l) === 'On leave now' ? 'Now' : undefined });
   for (const r of model.requests.filter((x) => x.staffRef === s.id && x.kind !== 'LEAVE' && x.kind !== 'TRANSFER' && x.kind !== 'STAFFID')) {
     const when = (r.kind === 'RESIGN' ? r.payload.effectiveOn || r.payload.appliedOn : r.kind === 'REMOVE' || r.kind === 'REJOIN' ? r.payload.date : null) || (r.decidedAt ?? r.createdAt).slice(0, 10);
     const title = r.kind === 'CONFIRM' ? (r.status === 'Approved' ? `Confirmed${r.payload.newDesignation ? ` as ${r.payload.newDesignation}` : ''}` : 'Confirmation')

@@ -5,7 +5,7 @@ import { Field, Icon, Modal, Notice, PageHead, ProgramChip, Stat, Tabs } from '.
 import { RejoinDialog, LeaveDialog, RequestDecision, ResignDialog, TransferDialog, type DecisionMode } from '../components/StaffDialogs';
 import { canEditRemarks, canEditRoster, canRestore, canReview, canStartHire, canStartLeave, canStartResign, canStartRoster, canStartTransfer, signsIn } from '../data/scope';
 import { isTrainee, needsProgram } from '../data/designations';
-import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer, TEMP_RESIGNED } from '../data/types';
+import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer, isOnHold } from '../data/types';
 import { OfficeComments, RemarksDialog } from '../components/OfficeExtras';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { cls, fmtDate, fmtDateTime, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
@@ -71,8 +71,8 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
   const active = everyone.filter((s) => !isTrainee(s)); // v2.4: trainees never count as staff
   const trainees = everyone.filter((s) => isTrainee(s)).sort((a, z) => a.name.localeCompare(z.name));
   const gone = all.filter((s) => s.status === 'Removed').sort((a, z) => (z.removedOn ?? '').localeCompare(a.removedOn ?? ''));
-  const tempGone = gone.filter((s) => s.removedReason === TEMP_RESIGNED); // v2.4.6: their own section, can rejoin
-  const removed = gone.filter((s) => s.removedReason !== TEMP_RESIGNED);
+  const tempGone = gone.filter((s) => isOnHold(s)); // v2.4.6: their own section, can rejoin
+  const removed = gone.filter((s) => !isOnHold(s));
   const rejoiner = me.role === 'Admin' || me.role === 'HO' || (me.role === 'HRA' && (!me.regionId || me.regionId === office.regionId));
   const [rejoining, setRejoining] = useState<Staff | null>(null);
   const transferredOut = model.transfers.filter((t) => t.fromOfficeId === office.id);
@@ -195,7 +195,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
         )}
         {l && (
           <button className={cls('block text-left text-[13px] font-medium', leaveStatus(l) === 'On leave now' ? 'text-warn' : 'text-pme')} onClick={() => setOnLeave(s)}>
-            {leaveStatus(l) === 'Upcoming' && 'Upcoming: '}{leaveText(l)} <span className="font-normal">({l.category}, {l.type})</span>
+            {leaveStatus(l) === 'Upcoming' && 'Upcoming: '}{leaveText(l)} <span className="font-normal">({l.type}, {l.category})</span>
           </button>
         )}
         {tin && <div className="text-xs text-muted">Transferred in from <OfficeLink id={tin.fromOfficeId} name={tin.fromOfficeName} />, {fmtDate(tin.effectiveDate)}</div>}
@@ -387,7 +387,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
 
       {tab === 'active' && tempGone.length > 0 && (
         <section className="mt-5" aria-labelledby="tmp-h">
-          <h2 id="tmp-h" className="mb-1.5 text-sm font-semibold">Temporarily resigned ({tempGone.length}) <span className="font-normal text-muted">· not counted in total staff</span></h2>
+          <h2 id="tmp-h" className="mb-1.5 text-sm font-semibold">Temporarily resigned / suspended ({tempGone.length}) <span className="font-normal text-muted">· not counted in total staff</span></h2>
           <div className="panel tbl-wrap">
             <table className="tbl">
               <thead><tr>{rejoiner && <th className="w-px" />}<th>{S.staffId}</th><th>{S.name}</th><th>{S.designation}</th><th>Since</th><th>Reason</th></tr></thead>
@@ -406,7 +406,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
                       <td className="min-w-[9rem] font-medium">{s.name}</td>
                       <td className="min-w-[10rem]">{s.designation} {s.program && <ProgramChip p={s.program} />}</td>
                       <td className="num whitespace-nowrap">{s.removedOn ? fmtDate(s.removedOn) : '—'}</td>
-                      <td className="min-w-[10rem] text-muted">{s.removedNote ?? '—'}</td>
+                      <td className="min-w-[10rem] text-muted">{s.removedReason === 'Suspended' && <span className="chip mr-1 bg-warn-soft text-warn">Suspended</span>}{s.removedNote ?? (s.removedReason === 'Suspended' ? '' : '—')}</td>
                     </tr>
                   );
                 })}

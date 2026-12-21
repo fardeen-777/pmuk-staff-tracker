@@ -48,7 +48,7 @@ export const resignText = (r: Pick<Resignation, 'appliedOn'>) => `Resignation ap
 export function remarksWithLeave(s: Staff, leave: Leave | undefined, pending?: string): string {
   const parts: string[] = [];
   if (pending) parts.push(pending);
-  if (leave) parts.push(`${leaveText(leave)} (${leave.category}, ${leave.type})`);
+  if (leave) parts.push(`${leaveText(leave)} (${leave.type}, ${leave.category})`);
   if (s.remarks) parts.push(s.remarks);
   return parts.join(' · ');
 }

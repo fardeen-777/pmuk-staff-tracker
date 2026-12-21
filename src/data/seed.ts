@@ -194,9 +194,9 @@ export function buildDemoSeed(): SeedData {
     });
   };
   const hz = inOffice(branches[1]);
-  leaveDemo(hz.find((x) => x.designation.startsWith('Community') && FEMALE.includes(x.name.split(' ')[0])) ?? hz[5], 40, -80, 'Paid', 'Maternity leave', bmOf(branches[1]));
-  leaveDemo(inOffice(bs).filter((x) => x.designation === 'Community Manager-2')[0], 5, -9, 'Paid', 'Accident', bmOf(bs), 'Motorcycle accident on duty');
-  leaveDemo(inOffice(branches[4]).filter((x) => x.designation === 'Assistant Branch Manager (Loan)')[0], 120, 90, 'Unpaid', 'Others', bmOf(branches[4]), 'Family matter');
+  leaveDemo(hz.find((x) => x.designation.startsWith('Community') && FEMALE.includes(x.name.split(' ')[0])) ?? hz[5], 40, -80, 'Maternity', 'Family', bmOf(branches[1]));
+  leaveDemo(inOffice(bs).filter((x) => x.designation === 'Community Manager-2')[0], 5, -9, 'With Pay', 'Accidental', bmOf(bs), 'Motorcycle accident on duty');
+  leaveDemo(inOffice(branches[4]).filter((x) => x.designation === 'Assistant Branch Manager (Loan)')[0], 120, 90, 'Without Pay', 'Other', bmOf(branches[4]), 'Family matter');
 
   const activity: Activity[] = [];
   return { regions: [region], areas, offices, staff, users, activity, transfers, leaves };

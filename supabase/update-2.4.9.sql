@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.8 (keeps all data). Works on a v2.0 – v2.4.7 database.
+-- PMUK Staff Tracker — database update to v2.4.9 (keeps all data). Works on a v2.0 – v2.4.8 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -14,6 +14,7 @@
 --         temporarily resigned staff can rejoin (same or another office).
 -- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
 --         for the monthly roster download.
+-- v2.4.9: leave type / reason use HR's roster lists; removal reasons = HR's Inactive Types (Deceased → Death); Suspended can rejoin.
 -- v2.4.8: employment Trainee (real training dates; confirmation opens 15 days before the end) and Contractual (contract end);
 --         Permanent date editable; samity tag; program UNITED.
 -- =====================================================================================================
@@ -83,6 +84,26 @@ alter table app.staff drop constraint if exists staff_samity_check;
 alter table app.staff add constraint staff_samity_check check (samity in ('', 'Yes', 'No'));
 alter table app.staff drop constraint if exists staff_employment_check;
 alter table app.staff add constraint staff_employment_check check (employment in ('Permanent', 'Probation', 'Trainee', 'Contractual'));
+-- v2.4.9: leave type / reason become HR's roster lists (Paid → With Pay, Unpaid → Without Pay; Maternity leave → Maternity; reasons
+--         Accident → Accidental, Others → Other, Maternity → Family). Pending / past leave requests are converted the same way.
+alter table app.leaves drop constraint if exists leaves_type_check;
+alter table app.leaves drop constraint if exists leaves_category_check;
+create function app._lv_type(t text, c text) returns text language sql immutable as $$
+  select case when c = 'Maternity leave' then 'Maternity' when t = 'Paid' then 'With Pay' when t = 'Unpaid' then 'Without Pay' else t end $$;
+create function app._lv_reason(c text) returns text language sql immutable as $$
+  select case c when 'Maternity leave' then 'Family' when 'Accident' then 'Accidental' when 'Others' then 'Other' else c end $$;
+update app.leaves set type = app._lv_type(type, category), category = app._lv_reason(category) where type in ('Paid', 'Unpaid');
+update app.requests set payload = payload || jsonb_build_object('type', app._lv_type(payload->>'type', payload->>'category'), 'category', app._lv_reason(payload->>'category'))
+  where kind = 'LEAVE' and payload->>'type' in ('Paid', 'Unpaid');
+update app.requests set payload = jsonb_set(payload, '{prev}', (payload->'prev') || jsonb_build_object('type', app._lv_type(payload->'prev'->>'type', payload->'prev'->>'category'),
+    'category', app._lv_reason(payload->'prev'->>'category')))
+  where kind = 'LEAVE' and payload->'prev'->>'type' in ('Paid', 'Unpaid');
+drop function app._lv_type(text, text);
+drop function app._lv_reason(text);
+alter table app.leaves add constraint leaves_type_check check (type in ('Maternity', 'Sick', 'Without Pay', 'With Pay', 'Earned (Annual)', 'Casual', 'Study', 'Other'));
+alter table app.leaves add constraint leaves_category_check check (category in ('Sick', 'Family', 'Accidental', 'Personal', 'Study', 'Other'));
+update app.staff set removed_reason = 'Death' where removed_reason = 'Deceased';
+
 -- v2.4.8: trainees were kept on "probation"; their probation end becomes the training end
 update app.staff set employment = 'Trainee', training_start = coalesce(training_start, joined_on), training_end = coalesce(training_end, probation_end),
   probation_months = null, probation_end = null where designation = 'Trainee' and employment = 'Probation';
@@ -538,7 +559,7 @@ begin
       from app.office_comments c where not c.deleted and c.office_id in (select id from _scope_offices)), '[]'),
     'commentSeen', coalesce((select jsonb_object_agg(cs.office_id, app.iso(cs.seen_at)) from app.comment_seen cs where cs.user_id = a.user_id), '{}'),
     'tempResignTotals', coalesce((select jsonb_object_agg(x.name, x.n) from (select g.name, count(*) n from app.staff s join app.offices o on o.id = s.office_id
-      join app.regions g on g.id = o.region_id where s.status = 'Removed' and s.removed_reason = 'Temporarily resigned' group by g.name) x), '{}'),
+      join app.regions g on g.id = o.region_id where s.status = 'Removed' and s.removed_reason in ('Temporarily resigned', 'Suspended') group by g.name) x), '{}'),
     'traineeTotals', coalesce((select jsonb_object_agg(x.name, x.n) from (select g.name, count(*) n from app.staff s join app.offices o on o.id = s.office_id
       join app.regions g on g.id = o.region_id where s.status = 'Active' and s.designation = 'Trainee' group by g.name) x), '{}'),
     'notices', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'createdAt', app.iso(n.created_at), 'requestId', n.request_id, 'text', n.text,
@@ -843,9 +864,9 @@ begin
   if coalesce(i->>'from', '') = '' or coalesce(i->>'to', '') = '' then perform app.fail('Choose the first and last day of leave.'); end if;
   df := (i->>'from')::date; dt := (i->>'to')::date;
   if dt < df then perform app.fail('The last day is before the first day.'); end if;
-  if ty not in ('Paid', 'Unpaid') then perform app.fail('Choose Paid or Unpaid.'); end if;
-  if ca not in ('Maternity leave', 'Accident', 'Others') then perform app.fail('Choose the leave category.'); end if;
-  if ca = 'Others' and nt = '' then perform app.fail('Write a short note for "Others".'); end if;
+  if ty not in ('Maternity', 'Sick', 'Without Pay', 'With Pay', 'Earned (Annual)', 'Casual', 'Study', 'Other') then perform app.fail('Choose the leave type.'); end if;
+  if ca not in ('Sick', 'Family', 'Accidental', 'Personal', 'Study', 'Other') then perform app.fail('Choose the leave reason.'); end if;
+  if (ca = 'Other' or ty = 'Other') and nt = '' then perform app.fail('Write a short note for "Other".'); end if;
   select * into clash from app.leaves l where l.staff_ref = st.id and not l.cancelled and (lid is null or l.id <> lid)
     and l.date_from <= dt and df <= l.date_to limit 1;
   if clash.id is not null then
@@ -919,7 +940,7 @@ begin
   p := p || jsonb_build_object('requestedBy', app.actor_label(a));
   r := app.new_request(a, 'LEAVE', st, o, null, p, app.leave_steps(o));
   perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || '. Waiting for HR&Admin.', a);
-  perform app.log(a, 'REQUEST', o, st, '[]', case when lid is null then 'Leave requested: ' else 'Leave change requested: ' end || (p->>'category') || ', ' || (p->>'type')
+  perform app.log(a, 'REQUEST', o, st, '[]', case when lid is null then 'Leave requested: ' else 'Leave change requested: ' end || (p->>'type') || ', ' || (p->>'category')
     || ', ' || app.fmt_date((p->>'from')::date) || ' to ' || app.fmt_date((p->>'to')::date) || '. Waiting for HR&Admin.', r.id::text);
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
@@ -1077,7 +1098,7 @@ create function app.req_text(r app.requests) returns text language sql stable as
     when 'TRANSFER' then 'transfer of ' || r.name || ' (' || r.staff_id || ') from ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ' to ' || coalesce((select app.label(o) from app.offices o where o.id = r.to_office_id), '')
     when 'RESIGN' then case when r.payload->>'resignType' = 'Temporary' then 'temporary ' else '' end || 'resignation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
-    when 'LEAVE' then lower(coalesce(r.payload->>'category', 'leave')) || ' (' || coalesce(r.payload->>'type', '') || ') for ' || r.name || ' (' || r.staff_id || '), '
+    when 'LEAVE' then coalesce(r.payload->>'type', 'leave') || ' leave (' || lower(coalesce(r.payload->>'category', '')) || ') for ' || r.name || ' (' || r.staff_id || '), '
       || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '') || ': ' || app.fmt_date((r.payload->>'from')::date) || ' to ' || app.fmt_date((r.payload->>'to')::date)
     when 'CONFIRM' then 'confirmation of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || case when r.payload->>'training' = 'true' then ' — training ends ' else ' — probation ends ' end || app.fmt_date((r.payload->>'probationEnd')::date)
@@ -1161,11 +1182,11 @@ create function app.do_rejoin(a app.actor, cur app.staff, t app.offices, d text,
 declare f app.offices; tr app.transfers; out jsonb;
 begin
   select * into f from app.offices where id = cur.office_id;
-  out := jsonb_build_object('prevNote', cur.removed_note, 'prevDate', cur.removed_on, 'prevDesignation', cur.designation, 'fromOfficeId', f.id);
+  out := jsonb_build_object('prevReason', cur.removed_reason, 'prevNote', cur.removed_note, 'prevDate', cur.removed_on, 'prevDesignation', cur.designation, 'fromOfficeId', f.id);
   update app.staff set status = 'Active', removed_reason = null, removed_note = null, removed_on = null, removed_by = null,
     updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
   perform app.stamp(f.id, a);
-  perform app.log(a, 'RESTORE', f, cur, '[]', 'Rejoined on ' || app.fmt_date(dt) || ' after a temporary resignation. Login works again.');
+  perform app.log(a, 'RESTORE', f, cur, '[]', 'Rejoined on ' || app.fmt_date(dt) || ' after ' || case when out->>'prevReason' = 'Suspended' then 'a suspension' else 'a temporary resignation' end || '. Login works again.');
   if t.id <> f.id then
     tr := app.do_transfer(a, cur, f, t, jsonb_build_object('toDesignation', d, 'fromDesignation', cur.designation, 'effectiveDate', dt, 'note', 'On rejoining'));
     out := out || jsonb_build_object('transferId', tr.id);
@@ -1378,7 +1399,8 @@ language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; n text := btrim(coalesce(p_note, '')); r app.requests; p jsonb;
 begin
   if p_reason = 'Resigned' then perform app.fail('Use the Resign button for resignations.'); end if;
-  if coalesce(p_reason, '') not in ('Added by mistake', 'Terminated', 'Retired', 'Deceased', 'Other') then perform app.fail('Choose a reason.'); end if;
+  if coalesce(p_reason, '') not in ('Added by mistake', 'Terminated', 'Dismissed', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other') then  -- v2.4.9: HR's Inactive Types
+    perform app.fail('Choose a reason.'); end if;
   if p_reason = 'Other' and n = '' then perform app.fail('Write a note for "Other".'); end if;
   if p_date is null then perform app.fail('Choose the effective date.'); end if;
   select * into cur from app.staff where id = p_ref for update;
@@ -1499,7 +1521,7 @@ declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.o
 begin
   select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
   if cur.id is null then perform app.fail('Staff record not found.'); end if;
-  if cur.status <> 'Removed' or cur.removed_reason <> 'Temporarily resigned' then perform app.fail(cur.name || ' is not temporarily resigned.'); end if;
+  if cur.status <> 'Removed' or cur.removed_reason not in ('Temporarily resigned', 'Suspended') then perform app.fail(cur.name || ' is not temporarily resigned or suspended.'); end if;
   select * into f from app.offices where id = cur.office_id;
   select * into t from app.offices where id = coalesce(nullif(p_input->>'toOfficeId', ''), cur.office_id);
   if t.id is null then perform app.fail('Office not found.'); end if;
@@ -1571,7 +1593,7 @@ begin
       cur := app.do_remove(a, cur, app.resign_reason(r.payload), app.resign_note(r.payload), p_effective_on);
       res := cur.id::text;
     elsif r.kind = 'REJOIN' then
-      if cur.status <> 'Removed' or cur.removed_reason <> 'Temporarily resigned' then perform app.fail(r.name || ' is not temporarily resigned any more. Reject this request.'); end if;
+      if cur.status <> 'Removed' or cur.removed_reason not in ('Temporarily resigned', 'Suspended') then perform app.fail(r.name || ' is not temporarily resigned or suspended any more. Reject this request.'); end if;
       select * into t from app.offices where id = coalesce(r.to_office_id, r.office_id);
       if not t.is_active then perform app.fail('The office is closed.'); end if;
       update app.requests set payload = payload || app.do_rejoin(a, cur, t, r.payload->>'designation', (r.payload->>'date')::date) where id = r.id returning * into r;
@@ -1735,7 +1757,7 @@ begin
     if cur.designation <> coalesce(r.payload->>'prevDesignation', cur.designation) then
       update app.staff set designation = r.payload->>'prevDesignation' where id = cur.id returning * into cur;
     end if;
-    cur := app.do_remove(a, cur, 'Temporarily resigned', r.payload->>'prevNote', (r.payload->>'prevDate')::date);
+    cur := app.do_remove(a, cur, coalesce(r.payload->>'prevReason', 'Temporarily resigned'), r.payload->>'prevNote', (r.payload->>'prevDate')::date);
   elsif r.kind = 'LEAVE' then
     if r.payload ? 'prev' then
       -- a change to an existing leave: put the old dates and details back
@@ -2383,4 +2405,4 @@ end $$;
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';
 
-select 'Update to v2.4.8 done' as result;
+select 'Update to v2.4.9 done' as result;

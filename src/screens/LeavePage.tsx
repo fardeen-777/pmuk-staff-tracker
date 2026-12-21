@@ -66,7 +66,7 @@ export function LeavePage() {
   const exportRows = () =>
     act(() => downloadXlsx(`Leave_History_${fileStamp()}.xlsx`, [{
       name: 'Leave',
-      headers: ['Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'First day', 'Last day', 'Days', 'Type', 'Category', 'Status', 'Note', 'Recorded by'],
+      headers: ['Staff ID', 'Name', 'Designation', 'PME / PMF', 'Office', 'Area', 'Region', 'First day', 'Last day', 'Days', 'Leave type', 'Reason', 'Status', 'Note', 'Recorded by'],
       rows: rows.map((l) => [l.staffId, l.name, l.designation, l.program, l.officeName, l.areaId ? model.areaById.get(l.areaId)?.name ?? '' : '', model.regionById.get(l.regionId)?.name ?? '', fmtDate(l.from), fmtDate(l.to), leaveDays(l), l.type, l.category, leaveStatus(l), l.note, l.createdBy]),
       textCols: [0],
     }]));
@@ -80,9 +80,9 @@ export function LeavePage() {
       />
       <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
         <Stat label="On leave now" value={live.length} tone={live.length ? 'pmf' : undefined} onClick={() => set({ status: 'On leave now', category: '', type: '' })} />
-        <Stat label="Maternity now" value={live.filter((l) => l.category === 'Maternity leave').length} onClick={() => set({ status: 'On leave now', category: 'Maternity leave', type: '' })} />
-        <Stat label="Accident now" value={live.filter((l) => l.category === 'Accident').length} onClick={() => set({ status: 'On leave now', category: 'Accident', type: '' })} />
-        <Stat label="Unpaid now" value={live.filter((l) => l.type === 'Unpaid').length} onClick={() => set({ status: 'On leave now', category: '', type: 'Unpaid' })} />
+        <Stat label="Maternity now" value={live.filter((l) => l.type === 'Maternity').length} onClick={() => set({ status: 'On leave now', category: '', type: 'Maternity' })} />
+        <Stat label="Sick now" value={live.filter((l) => l.type === 'Sick').length} onClick={() => set({ status: 'On leave now', category: '', type: 'Sick' })} />
+        <Stat label="Without pay now" value={live.filter((l) => l.type === 'Without Pay').length} onClick={() => set({ status: 'On leave now', category: '', type: 'Without Pay' })} />
         <Stat label="Upcoming" value={model.leaves.filter((l) => leaveStatus(l) === 'Upcoming').length} onClick={() => set({ status: 'Upcoming', category: '', type: '' })} />
       </div>
 
@@ -102,16 +102,16 @@ export function LeavePage() {
           </select>
         </div>
         <div>
-          <label className="label" htmlFor="lf-cat">Category</label>
+          <label className="label" htmlFor="lf-cat">Reason</label>
           <select id="lf-cat" className="input" value={f.category} onChange={(e) => set({ category: e.target.value })}>
             <option value="">All</option>
             {LEAVE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
           </select>
         </div>
         <div>
-          <label className="label" htmlFor="lf-type">Type</label>
+          <label className="label" htmlFor="lf-type">Leave type</label>
           <select id="lf-type" className="input" value={f.type} onChange={(e) => set({ type: e.target.value })}>
-            <option value="">Paid and unpaid</option>
+            <option value="">All</option>
             {LEAVE_TYPES.map((c) => <option key={c}>{c}</option>)}
           </select>
         </div>
@@ -163,7 +163,7 @@ export function LeavePage() {
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr>{admin && <th className="w-px" />}<th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Type</th><th>Category</th><th>Note</th><th>Recorded by</th></tr>
+            <tr>{admin && <th className="w-px" />}<th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Leave type</th><th>Reason</th><th>Note</th><th>Recorded by</th></tr>
           </thead>
           <tbody>
             {rows.map((l) => {

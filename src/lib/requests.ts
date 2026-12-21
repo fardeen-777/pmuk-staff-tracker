@@ -68,7 +68,7 @@ export function requestRemark(r: StaffRequest): string {
     case 'TRANSFER': return `Transfer to ${r.toOfficeName} applied ${fmtDate(r.payload.appliedOn || r.createdAt)} · ${progress(r)} validations`;
     case 'RESIGN': return `${r.payload.appliedOn ? `Resignation applied on ${fmtDate(r.payload.appliedOn)}` : 'Resignation recorded'} · ${progress(r)} validations`;
     case 'REMOVE': return `Removal requested (${r.payload.reason}) · waiting for HO HRM`;
-    case 'LEAVE': return `Leave pending: ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)} (${r.payload.category}) · waiting for HR&Admin`;
+    case 'LEAVE': return `Leave pending: ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)} (${r.payload.type}) · waiting for HR&Admin`;
     case 'CONFIRM': return `Confirmation open · ${progress(r)} validations`;
     default: return `New hire · ${progress(r)} validations`;
   }
@@ -89,7 +89,7 @@ export function requestWhat(r: StaffRequest): string {
     case 'REJOIN': return `${r.toOfficeName ? `${r.officeName} → ${r.toOfficeName}` : r.officeName}${r.payload.designation && r.payload.designation !== r.designation ? ` as ${r.payload.designation}` : ''} · rejoins ${fmtDate(r.payload.date)}`;
     case 'RESIGN': return `${r.officeName}${r.payload.appliedOn ? ` · applied ${fmtDate(r.payload.appliedOn)}` : ''}${r.payload.effectiveOn ? ` · ${r.status === 'Scheduled' ? 'takes effect' : 'leaves'} ${fmtDate(r.payload.effectiveOn)}` : r.payload.suggestedOn ? ` · suggested last day ${fmtDate(r.payload.suggestedOn)}` : ''} · ${resignReason(r)}`;
     case 'REMOVE': return `${r.officeName} · ${r.payload.reason}${r.payload.note ? ` — ${r.payload.note}` : ''} · effective ${fmtDate(r.payload.date)}`;
-    case 'LEAVE': return `${r.officeName} · ${r.payload.category} (${r.payload.type}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
+    case 'LEAVE': return `${r.officeName} · ${r.payload.type} (${r.payload.category}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
     case 'CONFIRM': return `${r.officeName} · ${r.payload.training ? 'training' : 'probation'} ends ${fmtDate(r.payload.probationEnd)}${r.payload.newDesignation ? ` · confirmed as ${r.payload.newDesignation}${r.payload.newProgram ? ` (${r.payload.newProgram})` : ''}` : ` · form due ${fmtDate(r.payload.formDue)}`}`;
     default: return `${r.officeName} · ${r.designation}${r.payload.duplicateAt ? ` · Staff ID already at ${r.payload.duplicateAt}` : ''}`;
   }

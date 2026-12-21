@@ -111,7 +111,7 @@ export function LeaveDialog({ staff, edit, onClose }: { staff: Staff; edit?: Lea
                   {LEAVE_TYPES.map((t) => <option key={t}>{t}</option>)}
                 </select>
               </Field>
-              <Field label="Leave category" htmlFor="lv-cat">
+              <Field label="Leave reason" htmlFor="lv-cat">
                 <select id="lv-cat" className="input" value={v.category} onChange={(e) => setV({ ...v, category: e.target.value as LeaveCategory })}>
                   <option value="">Choose…</option>
                   {LEAVE_CATEGORIES.map((t) => <option key={t}>{t}</option>)}
@@ -119,11 +119,11 @@ export function LeaveDialog({ staff, edit, onClose }: { staff: Staff; edit?: Lea
               </Field>
             </div>
             <div className="mt-3">
-              <Field label={v.category === 'Others' ? 'Note' : 'Note (optional)'} htmlFor="lv-note">
-                <input id="lv-note" className="input" value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder={v.category === 'Others' ? 'Reason for leave' : ''} />
+              <Field label={v.category === 'Other' || v.type === 'Other' ? 'Note' : 'Note (optional)'} htmlFor="lv-note">
+                <input id="lv-note" className="input" value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder={v.category === 'Other' || v.type === 'Other' ? 'Reason for leave' : ''} />
               </Field>
             </div>
-            {v.category === 'Maternity leave' && days > MATERNITY_DAYS && (
+            {v.type === 'Maternity' && days > MATERNITY_DAYS && (
               <div className="mt-2"><Notice>That is {days} days: longer than the usual 16 weeks ({MATERNITY_DAYS} days) of maternity leave. Check the dates; you can still save it.</Notice></div>
             )}
             {v.from && v.to && v.to >= v.from && (
@@ -147,7 +147,7 @@ export function LeaveDialog({ staff, edit, onClose }: { staff: Staff; edit?: Lea
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className={cls('font-medium', l.cancelled && 'line-through text-muted')}>{fmtDate(l.from)} to {fmtDate(l.to)} <span className="num font-normal text-muted">· {leaveDays(l)} days</span></div>
-                        <div className="text-xs text-muted">{l.category} · {l.type}{l.note && ` · ${l.note}`} · recorded by {l.createdBy}{l.officeId !== staff.officeId && ` at ${l.officeName}`}</div>
+                        <div className="text-xs text-muted">{l.type} · {l.category}{l.note && ` · ${l.note}`} · recorded by {l.createdBy}{l.officeId !== staff.officeId && ` at ${l.officeName}`}</div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
                         <LeaveStatusChip l={l} />
@@ -416,7 +416,7 @@ export function RejoinDialog({ staff, onClose }: { staff: Staff; onClose: () => 
     <Modal title={`Rejoin — ${staff.name}`} onClose={onClose}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!!err} onClick={go}>{direct ? 'Rejoin now' : 'Send for validation'}</button></>}>
       <div className="space-y-3">
-        <p className="text-sm text-muted"><span className="font-mono">{staff.staffId}</span> · {staff.designation} · temporarily resigned{staff.removedOn && ` on ${fmtDate(staff.removedOn)}`}{staff.removedNote && ` · ${staff.removedNote}`}</p>
+        <p className="text-sm text-muted"><span className="font-mono">{staff.staffId}</span> · {staff.designation} · {staff.removedReason === 'Suspended' ? 'suspended' : 'temporarily resigned'}{staff.removedOn && ` on ${fmtDate(staff.removedOn)}`}{staff.removedNote && ` · ${staff.removedNote}`}</p>
         <Field label="Rejoins at" htmlFor="rj-office" hint={to !== staff.officeId ? 'A different office: recorded as a transfer in the work history.' : 'Same office as before.'}>
           <select id="rj-office" className="input" value={to} onChange={(e) => { setTo(e.target.value); setDesig(''); }}>
             {!model.officeById.has(staff.officeId) && <option value={staff.officeId}>{model.label(staff.officeId)}</option>}

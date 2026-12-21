@@ -12,7 +12,8 @@ const LAST_TEMPLATE_ROW = 6149; // the template's dropdowns, colours and Summary
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const UNIT_ORDER: Record<Office['type'], number> = { 'Region Office': 0, 'Area Office': 1, Branch: 2 };
 const INACTIVE_TYPE: Record<string, string> = {
-  Resigned: 'Resigned', 'Temporarily resigned': 'On Hold', Terminated: 'Terminated', Retired: 'Retired', Deceased: 'Death', Other: 'Other',
+  Resigned: 'Resigned', 'Temporarily resigned': 'On Hold', Terminated: 'Terminated', Dismissed: 'Dismissed', Suspended: 'Suspended', Retired: 'Retired',
+  'Contract Ended': 'Contract Ended', Death: 'Death', Deceased: 'Death', Absconded: 'Absconded', Other: 'Other',
 };
 
 type V = string | null | undefined;
@@ -46,7 +47,7 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
   for (const s of model.staff) {
     const o = model.allOfficeById.get(s.officeId);
     if (!o) continue;
-    const temp = s.status === 'Removed' && s.removedReason === 'Temporarily resigned';
+    const temp = s.status === 'Removed' && (s.removedReason === 'Temporarily resigned' || s.removedReason === 'Suspended'); // can come back: listed every month
     let status: 'Active' | 'On Leave' | 'Inactive' = 'Active';
     let inactiveType = '', inactiveOn = '', inactiveNote = '';
     if (s.status === 'Removed') {
@@ -84,8 +85,7 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
         provisionalStart: employment === 'Provisional' ? s.joinedOn : '', permanentOn: employment === 'Permanent' ? s.confirmedOn : '',
         contractEnd: employment === 'Contractual' ? s.contractEnd : '', samity: s.samity,
         status,
-        leaveType: lv ? (lv.category === 'Maternity leave' ? 'Maternity' : lv.type === 'Paid' ? 'With Pay' : 'Without Pay') : '',
-        leaveReason: lv ? (lv.category === 'Accident' ? 'Accidental' : lv.category === 'Others' ? 'Other' : '') : '',
+        leaveType: lv?.type, leaveReason: lv?.category, // v2.4.9: the site uses HR's lists
         leaveFrom: lv?.from, leaveTo: lv?.to,
         inactiveType, inactiveOn, inactiveNote,
         remarks: [s.remarks, lv?.note].filter(Boolean).join(' · '),

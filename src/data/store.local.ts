@@ -766,8 +766,8 @@ export async function saveLeave(i: LeaveInput): Promise<ActResult> {
   if (!i.from || !i.to) fail('Choose the first and last day of leave.');
   if (i.to < i.from) fail('The last day is before the first day.');
   if (!i.type) fail('Choose Paid or Unpaid.');
-  if (!i.category) fail('Choose the leave category.');
-  if (i.category === 'Others' && !i.note.trim()) fail('Write a short note for "Others".');
+  if (!i.category) fail('Choose the leave reason.');
+  if ((i.category === 'Other' || i.type === 'Other') && !i.note.trim()) fail('Write a short note for "Other".');
   await write(['offices', 'staff', 'leaves', 'activity'], async (t) => {
     const st = (await t.get<Staff>('staff', i.staffRef)) ?? fail('Staff record not found.');
     if (st.status !== 'Active') fail('This person is not on the active roster.');
@@ -794,13 +794,13 @@ export async function saveLeave(i: LeaveInput): Promise<ActResult> {
       if (prev.from !== rec.from) changes.push({ field: 'From', from: fmtDate(prev.from), to: fmtDate(rec.from) });
       if (prev.to !== rec.to) changes.push({ field: 'To', from: fmtDate(prev.to), to: fmtDate(rec.to) });
       if (prev.type !== rec.type) changes.push({ field: 'Type', from: prev.type, to: rec.type });
-      if (prev.category !== rec.category) changes.push({ field: 'Category', from: prev.category, to: rec.category });
+      if (prev.category !== rec.category) changes.push({ field: 'Reason', from: prev.category, to: rec.category });
       if (prev.note !== rec.note) changes.push({ field: 'Note', from: prev.note, to: rec.note });
       if (!changes.length) return [];
     }
     const x = buildActivity(a, s, {
       action: 'LEAVE', office: o, staff: st, changes, linkId: rec.id,
-      note: `${prev ? 'Leave changed' : 'Leave recorded'}: ${rec.category}, ${rec.type}. ${leaveText(rec)}${rec.note ? ` · ${rec.note}` : ''}`,
+      note: `${prev ? 'Leave changed' : 'Leave recorded'}: ${rec.type}, ${rec.category}. ${leaveText(rec)}${rec.note ? ` · ${rec.note}` : ''}`,
     });
     t.put('activity', x);
     return [x.id];
