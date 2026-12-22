@@ -41,7 +41,11 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
       const had = lastResign.get(r.staffRef);
       if (!had || had.createdAt < r.createdAt) lastResign.set(r.staffRef, r);
     }
-  const resignNote = (r: StaffRequest | undefined) => r ? [r.payload.reasonType || 'Others', r.payload.reason].filter(Boolean).join(' — ') : '';
+  // v2.4.11: a resignation's reason is one of HR's Inactive Types; older ones (Personal / Financial irregularities / Others) keep the old mapping
+  const INACTIVE_LIST = ['Resigned', 'Terminated', 'Dismissed', 'On Hold', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other'];
+  const resignTypeOf = (r: StaffRequest | undefined, fallback: string) => r && INACTIVE_LIST.includes(r.payload.reasonType ?? '') ? r.payload.reasonType! : fallback;
+  const resignNote = (r: StaffRequest | undefined) => !r ? '' : INACTIVE_LIST.includes(r.payload.reasonType ?? '') ? r.payload.reason ?? ''
+    : [r.payload.reasonType || 'Other', r.payload.reason].filter(Boolean).join(' — ');
 
   const out: { row: RosterRow; key: (string | number)[] }[] = [];
   for (const s of model.staff) {
@@ -58,12 +62,14 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
       } else if (temp || (on >= monthStart && on <= day)) {
         status = 'Inactive'; inactiveType = INACTIVE_TYPE[s.removedReason ?? ''] ?? 'Other'; inactiveOn = on;
       } else continue; // left before this month: dropped
-      inactiveNote = s.removedReason === 'Resigned' || temp ? resignNote(lastResign.get(s.id)) || (s.removedNote ?? '') : s.removedNote ?? '';
+      const viaResign = s.removedReason === 'Resigned' || s.removedReason === 'Temporarily resigned';
+      if (viaResign) inactiveType = resignTypeOf(lastResign.get(s.id), inactiveType);
+      inactiveNote = viaResign ? resignNote(lastResign.get(s.id)) || (s.removedNote ?? '') : s.removedNote ?? '';
     } else {
       if (s.joinedOn && s.joinedOn > day) continue; // not joined yet on the reporting date
       const sched = lastResign.get(s.id);
       if (sched?.status === 'Scheduled' && sched.payload.effectiveOn) { // validated resignation that takes effect later
-        inactiveType = sched.payload.resignType === 'Temporary' ? 'On Hold' : 'Resigned';
+        inactiveType = resignTypeOf(sched, sched.payload.resignType === 'Temporary' ? 'On Hold' : 'Resigned');
         inactiveOn = sched.payload.effectiveOn; inactiveNote = resignNote(sched);
       }
     }

@@ -1508,13 +1508,15 @@ create function public.api_apply_resignation(p_token text, p_input jsonb) return
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.actor(p_token); st app.staff; o app.offices; r app.requests; tr text; p jsonb;
   rs text := btrim(coalesce(p_input->>'reason', '')); ap date; eff date;
-  rt text := coalesce(nullif(p_input->>'reasonType', ''), case when btrim(coalesce(p_input->>'reason', '')) <> '' then 'Others' end);
+  rt text := coalesce(nullif(p_input->>'reasonType', ''), case when btrim(coalesce(p_input->>'reason', '')) <> '' then 'Other' end);
   ty text := coalesce(nullif(p_input->>'resignType', ''), 'Normal');
 begin
   -- v2.4.6: type (normal / temporary) and reason (personal / financial irregularities / others, with a note)
   if ty not in ('Normal', 'Temporary') then perform app.fail('Choose normal or temporary resignation.'); end if;
-  if rt is null or rt not in ('Personal', 'Financial irregularities', 'Others') then perform app.fail('Choose the reason.'); end if;
-  if rt = 'Others' and rs = '' then perform app.fail('Write the reason (needed for "Others").'); end if;
+  -- v2.4.11: the reason is HR's Inactive Type list; On Hold / Suspended are temporary (they can rejoin)
+  if rt is null or rt not in ('Resigned', 'Terminated', 'Dismissed', 'On Hold', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other') then perform app.fail('Choose the reason.'); end if;
+  if rt = 'Other' and rs = '' then perform app.fail('Write the reason (needed for "Other").'); end if;
+  if rt in ('On Hold', 'Suspended') then ty := 'Temporary'; end if;
   if a.role <> 'Admin' and coalesce(p_input->>'appliedOn', '') = '' then perform app.fail('Choose the application date.'); end if;
   ap := nullif(p_input->>'appliedOn', '')::date;
   if ap > (now() at time zone 'Asia/Dhaka')::date then perform app.fail('The application date cannot be in the future.'); end if;

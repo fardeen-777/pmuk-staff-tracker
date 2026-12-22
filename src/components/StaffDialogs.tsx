@@ -315,7 +315,8 @@ export function TransferDialog({ staff: given, onClose }: { staff?: Staff; onClo
 
 // ------------------------------------------------------------------ resignation
 /** Start a resignation. HO HRM's applies at once (with the leaving date); everyone else's goes up the line for validation. */
-export const RESIGN_REASONS = ['Personal', 'Financial irregularities', 'Others'] as const;
+// v2.4.11: HR's Inactive Type list. On Hold / Suspended are temporary (they can rejoin).
+export const RESIGN_REASONS = ['Resigned', 'Terminated', 'Dismissed', 'On Hold', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other'] as const;
 export type ResignType = 'Normal' | 'Temporary';
 
 export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => void }) {
@@ -330,7 +331,7 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const temp = type === 'Temporary';
-  const err = !reasonType ? 'Choose the reason.' : reasonType === 'Others' && !reason.trim() ? 'Write the reason (needed for "Others").'
+  const err = !reasonType ? 'Choose the reason.' : reasonType === 'Other' && !reason.trim() ? 'Write the reason (needed for "Other").'
     : !direct && !appliedOn ? 'Choose the application date.' : appliedOn > todayYmd() ? 'The application date cannot be in the future.'
     : direct && !leaves ? 'The effective date is required.' : leaves && appliedOn && leaves < appliedOn ? 'The effective date cannot be before the application date.' : '';
   const go = async () => {
@@ -372,13 +373,13 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
         </fieldset>
         <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
           <Field label="Reason" htmlFor="rs-rtype" error={touched && !reasonType ? 'Choose the reason.' : undefined}>
-            <select id="rs-rtype" className="input" value={reasonType} onChange={(e) => setReasonType(e.target.value)}>
+            <select id="rs-rtype" className="input" value={reasonType} onChange={(e) => { const v = e.target.value; setReasonType(v); if (v === 'On Hold' || v === 'Suspended') setType('Temporary'); }}>
               <option value="">Choose…</option>
               {RESIGN_REASONS.map((r) => <option key={r}>{r}</option>)}
             </select>
           </Field>
-          <Field label={reasonType === 'Others' ? 'Details' : 'Details (optional)'} htmlFor="rs-reason" error={touched && reasonType === 'Others' && !reason.trim() ? 'Write the reason.' : undefined}>
-            <input id="rs-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonType === 'Others' ? 'e.g. Higher studies, new job' : ''} />
+          <Field label={reasonType === 'Other' ? 'Details' : 'Details (optional)'} htmlFor="rs-reason" error={touched && reasonType === 'Other' && !reason.trim() ? 'Write the reason.' : undefined}>
+            <input id="rs-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonType === 'Other' ? 'e.g. Higher studies, new job' : ''} />
           </Field>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">

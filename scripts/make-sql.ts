@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.9.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.11.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.9 (keeps all data). Works on a v2.0 – v2.4.8 database.
+-- PMUK Staff Tracker — database update to v2.4.11 (keeps all data). Works on a v2.0 – v2.4.10 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -56,6 +56,7 @@ const update = `-- =============================================================
 --         temporarily resigned staff can rejoin (same or another office).
 -- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
 --         for the monthly roster download.
+-- v2.4.11: resignation reasons = HR's Inactive Types (On Hold / Suspended are temporary).
 -- v2.4.9: leave type / reason use HR's roster lists; removal reasons = HR's Inactive Types (Deceased → Death); Suspended can rejoin.
 -- v2.4.8: employment Trainee (real training dates; confirmation opens 15 days before the end) and Contractual (contract end);
 --         Permanent date editable; samity tag; program UNITED.
@@ -218,7 +219,7 @@ ${code}
 
 ${reload}
 
-select 'Update to v2.4.9 done' as result;
+select 'Update to v2.4.11 done' as result;
 `;
-writeFileSync('supabase/update-2.4.9.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.9.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.11.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.11.sql', update.length / 1024 | 0, 'KB');

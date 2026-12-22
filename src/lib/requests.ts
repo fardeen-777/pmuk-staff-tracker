@@ -78,7 +78,7 @@ export function requestRemark(r: StaffRequest): string {
 /** v2.4.6: "Temporary · Personal — note" for a resignation. */
 export function resignReason(r: StaffRequest): string {
   const t = r.payload.resignType === 'Temporary' ? 'Temporary · ' : '';
-  const k = r.payload.reasonType || 'Others';
+  const k = r.payload.reasonType || 'Other';
   return t + k + (r.payload.reason ? ` — ${r.payload.reason}` : '');
 }
 
