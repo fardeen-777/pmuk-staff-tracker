@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.11 (keeps all data). Works on a v2.0 – v2.4.10 database.
+-- PMUK Staff Tracker — database update to v2.4.17 (keeps all data). Works on a v2.0 – v2.4.16 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -14,6 +14,7 @@
 --         temporarily resigned staff can rejoin (same or another office).
 -- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
 --         for the monthly roster download.
+-- v2.4.17: branch email and phone (branch page).
 -- v2.4.11: resignation reasons = HR's Inactive Types (On Hold / Suspended are temporary).
 -- v2.4.9: leave type / reason use HR's roster lists; removal reasons = HR's Inactive Types (Deceased → Death); Suspended can rejoin.
 -- v2.4.8: employment Trainee (real training dates; confirmation opens 15 days before the end) and Contractual (contract end);
@@ -73,6 +74,8 @@ create index if not exists files_request_idx on app.files (request_id);
 -- v2.4
 alter table app.regions add column if not exists division text not null default '';
 alter table app.offices add column if not exists code text not null default '';
+alter table app.offices add column if not exists email text not null default '';
+alter table app.offices add column if not exists phone text not null default '';
 alter table app.staff add column if not exists gender text not null default '';
 alter table app.staff add column if not exists district text not null default '';
 alter table app.staff add column if not exists trainee_id text not null default '';
@@ -392,7 +395,7 @@ end $$;
 create function app.j_office(o app.offices) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', o.id, 'name', o.name, 'type', o.type, 'regionId', o.region_id, 'areaId', o.area_id,
     'lastUpdatedOn', app.iso(o.last_updated_on), 'lastUpdatedBy', o.last_updated_by,
-    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active, 'code', o.code) $$;
+    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active, 'code', o.code, 'email', o.email, 'phone', o.phone) $$;
 create function app.j_staff(s app.staff) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', s.id, 'staffId', s.staff_id, 'name', s.name, 'designation', s.designation, 'program', s.program,
     'remarks', s.remarks, 'officeId', s.office_id, 'dob', app.ymd(s.dob), 'joinedOn', app.ymd(s.joined_on), 'status', s.status,
@@ -2226,6 +2229,24 @@ begin
   perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Branch code', 'from', old, 'to', n)), 'Changed branch code');
 end $$;
 
+-- v2.4.17: branch email and phone (shown on the branch page). Phone: 11 digits starting with 0.
+create function public.api_set_office_contact(p_token text, p_office_id text, p_email text, p_phone text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices; em text := lower(btrim(coalesce(p_email, '')));
+  ph text := regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'); ch jsonb := '[]';
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if ph <> '' and left(ph, 1) <> '0' then ph := '0' || ph; end if;
+  if ph <> '' and length(ph) <> 11 then perform app.fail('Phone number must be 11 digits, like 01730793034.'); end if;
+  if em <> '' and em !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then perform app.fail('That email address does not look right.'); end if;
+  if em <> o.email then ch := ch || jsonb_build_object('field', 'Email', 'from', o.email, 'to', em); end if;
+  if ph <> o.phone then ch := ch || jsonb_build_object('field', 'Phone', 'from', o.phone, 'to', ph); end if;
+  if ch = '[]' then return; end if;
+  update app.offices set email = em, phone = ph where id = o.id returning * into o;
+  perform app.office_log(a, o, ch, 'Changed contact details');
+end $$;
+
 create function public.api_set_office_active(p_token text, p_office_id text, p_active boolean) returns void
 language plpgsql security definer set search_path = app, public as $$
 declare a app.actor := app.require_admin(p_token); o app.offices;
@@ -2408,4 +2429,4 @@ end $$;
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';
 
-select 'Update to v2.4.11 done' as result;
+select 'Update to v2.4.17 done' as result;

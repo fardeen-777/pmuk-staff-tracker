@@ -236,6 +236,13 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
           <span className="flex flex-wrap gap-x-4 gap-y-1">
             <span>{S.lastUpdated}: {office.lastUpdatedOn ? <><span className="text-ink">{fmtDateTime(office.lastUpdatedOn)}</span>{office.lastUpdatedBy && ` by ${office.lastUpdatedBy}`}</> : <span className="text-danger">{S.never}</span>}</span>
             <span>{S.lastReviewed}: {office.lastReviewedOn ? <><span className="text-ink">{fmtDateTime(office.lastReviewedOn)}</span>{office.lastReviewedBy && ` by ${office.lastReviewedBy}`}</> : S.never}</span>
+            {office.type === 'Branch' && (office.code || office.email || office.phone) && (
+              <span className="flex w-full flex-wrap gap-x-4 gap-y-1">
+                {office.code && <span>Branch code: <span className="font-mono text-ink">{office.code}</span></span>}
+                {office.phone && <span>Phone: <a className="link font-mono" href={`tel:${office.phone}`}>{office.phone}</a></span>}
+                {office.email && <span>Email: <span className="select-all text-ink">{office.email}</span></span>}
+              </span>
+            )}
           </span>
         }
         actions={

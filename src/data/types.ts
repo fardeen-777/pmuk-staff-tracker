@@ -41,6 +41,8 @@ export interface Office {
   lastReviewedBy: string | null;
   isActive: boolean;
   code?: string; // v2.4.7 branch code (roster download)
+  email?: string; // v2.4.17 branch contact
+  phone?: string;
 }
 
 export interface Staff {

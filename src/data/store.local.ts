@@ -1212,6 +1212,15 @@ export async function setSamity(refs: string[], value: '' | 'Yes' | 'No'): Promi
   if (n) await write(['staff'], async (t) => { refs.forEach((id) => { const st = s.staffById.get(id); if (st) t.put('staff', { ...st, samity: value }); }); return []; });
   return n;
 }
+export async function setOfficeContact(officeId: string, email: string, phone: string): Promise<void> {
+  const s = await snap();
+  const o = s.officeById.get(officeId) ?? fail('Office not found.');
+  let ph = phone.replace(/\D/g, '');
+  if (ph && !ph.startsWith('0')) ph = '0' + ph;
+  if (ph && ph.length !== 11) fail('Phone number must be 11 digits, like 01730793034.');
+  const em = email.trim().toLowerCase();
+  await officeAdmin('Changed contact details', { ...o, email: em, phone: ph }, [{ field: 'Email', from: o.email ?? '', to: em }, { field: 'Phone', from: o.phone ?? '', to: ph }], async (t) => t.put('offices', { ...o, email: em, phone: ph }));
+}
 export async function setOfficeCode(officeId: string, code: string): Promise<void> {
   const s = await snap();
   const o = s.officeById.get(officeId) ?? fail('Office not found.');

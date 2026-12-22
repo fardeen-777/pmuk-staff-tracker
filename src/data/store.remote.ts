@@ -409,6 +409,9 @@ export async function addBranch(areaId: string, name: string): Promise<void> {
 export async function setSamity(refs: string[], value: '' | 'Yes' | 'No'): Promise<number> {
   return (await act('api_set_samity', { p_refs: refs, p_value: value })) as number;
 }
+export async function setOfficeContact(officeId: string, email: string, phone: string): Promise<void> {
+  await act('api_set_office_contact', { p_office_id: officeId, p_email: email, p_phone: phone });
+}
 export async function setOfficeCode(officeId: string, code: string): Promise<void> {
   await act('api_set_office_code', { p_office_id: officeId, p_code: code });
 }

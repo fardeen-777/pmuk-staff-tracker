@@ -373,6 +373,8 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
   const o = 'o' in dlg ? dlg.o : null;
   const [name, setName] = useState(o?.name ?? '');
   const [code, setCode] = useState(o?.code ?? '');
+  const [email, setEmail] = useState(o?.email ?? '');
+  const [phone, setPhone] = useState(o?.phone ?? '');
   const [regionId, setRegion] = useState(o?.regionId ?? defaultRegion ?? '');
   const [areaId, setArea] = useState(o?.areaId ?? '');
   const areas = model.areas.filter((a) => !regionId || a.regionId === regionId);
@@ -380,7 +382,7 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
     const fn = {
       branch: () => store.addBranch(areaId, name),
       area: () => store.addArea(regionId, name),
-      rename: async () => { await store.renameOffice(o!.id, name); if (o!.type === 'Branch' && code.trim() !== (o!.code ?? '')) await store.setOfficeCode(o!.id, code); },
+      rename: async () => { await store.renameOffice(o!.id, name); if (o!.type === 'Branch' && code.trim() !== (o!.code ?? '')) await store.setOfficeCode(o!.id, code); if (o!.type === 'Branch' && (email.trim() !== (o!.email ?? '') || phone.trim() !== (o!.phone ?? ''))) await store.setOfficeContact(o!.id, email, phone); },
       move: () => store.moveBranch(o!.id, areaId),
     }[dlg.kind];
     if (await act(fn, 'Saved.')) onClose();
@@ -414,6 +416,16 @@ function OfficeDialog({ dlg, defaultRegion, onClose }: { dlg: { kind: 'branch' |
           <Field label="Branch code" htmlFor="od-code" hint="Goes in the monthly roster download.">
             <input id="od-code" className="input font-mono" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
+        )}
+        {dlg.kind === 'rename' && o?.type === 'Branch' && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Branch email" htmlFor="od-email">
+              <input id="od-email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            <Field label="Branch phone" htmlFor="od-phone" hint="11 digits, starting with 0.">
+              <input id="od-phone" className="input font-mono" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            </Field>
+          </div>
         )}
         {dlg.kind === 'move' && <p className="text-sm text-muted">Staff stay with the branch. The branch's BM account follows it to the new Area.</p>}
       </div>

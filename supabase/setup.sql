@@ -48,7 +48,8 @@ create table app.offices (
   last_updated_on timestamptz, last_updated_by text,
   last_reviewed_on timestamptz, last_reviewed_by text,
   is_active boolean not null default true,
-  code text not null default ''  -- v2.4.7: branch code for the roster
+  code text not null default '',  -- v2.4.7: branch code for the roster
+  email text not null default '', phone text not null default ''  -- v2.4.17: branch contact (branch page)
 );
 create table app.staff (
   id uuid primary key default gen_random_uuid(),
@@ -427,7 +428,7 @@ end $$;
 create function app.j_office(o app.offices) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', o.id, 'name', o.name, 'type', o.type, 'regionId', o.region_id, 'areaId', o.area_id,
     'lastUpdatedOn', app.iso(o.last_updated_on), 'lastUpdatedBy', o.last_updated_by,
-    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active, 'code', o.code) $$;
+    'lastReviewedOn', app.iso(o.last_reviewed_on), 'lastReviewedBy', o.last_reviewed_by, 'isActive', o.is_active, 'code', o.code, 'email', o.email, 'phone', o.phone) $$;
 create function app.j_staff(s app.staff) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', s.id, 'staffId', s.staff_id, 'name', s.name, 'designation', s.designation, 'program', s.program,
     'remarks', s.remarks, 'officeId', s.office_id, 'dob', app.ymd(s.dob), 'joinedOn', app.ymd(s.joined_on), 'status', s.status,
@@ -2259,6 +2260,24 @@ begin
   old := o.code;
   update app.offices set code = n where id = o.id returning * into o;
   perform app.office_log(a, o, jsonb_build_array(jsonb_build_object('field', 'Branch code', 'from', old, 'to', n)), 'Changed branch code');
+end $$;
+
+-- v2.4.17: branch email and phone (shown on the branch page). Phone: 11 digits starting with 0.
+create function public.api_set_office_contact(p_token text, p_office_id text, p_email text, p_phone text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.require_admin(p_token); o app.offices; em text := lower(btrim(coalesce(p_email, '')));
+  ph text := regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'); ch jsonb := '[]';
+begin
+  select * into o from app.offices where id = p_office_id;
+  if o.id is null then perform app.fail('Office not found.'); end if;
+  if ph <> '' and left(ph, 1) <> '0' then ph := '0' || ph; end if;
+  if ph <> '' and length(ph) <> 11 then perform app.fail('Phone number must be 11 digits, like 01730793034.'); end if;
+  if em <> '' and em !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then perform app.fail('That email address does not look right.'); end if;
+  if em <> o.email then ch := ch || jsonb_build_object('field', 'Email', 'from', o.email, 'to', em); end if;
+  if ph <> o.phone then ch := ch || jsonb_build_object('field', 'Phone', 'from', o.phone, 'to', ph); end if;
+  if ch = '[]' then return; end if;
+  update app.offices set email = em, phone = ph where id = o.id returning * into o;
+  perform app.office_log(a, o, ch, 'Changed contact details');
 end $$;
 
 create function public.api_set_office_active(p_token text, p_office_id text, p_active boolean) returns void
