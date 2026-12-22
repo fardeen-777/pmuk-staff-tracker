@@ -204,6 +204,7 @@ function AdminHome() {
         <Stat label="Never updated" value={never} tone={never ? 'danger' : 'ok'} onClick={() => openOfficeSummary(true)} sub="Open the list" />
       </div>
       <DesignationBoxes t={t} onOpen={() => nav({ page: 'summary', tab: 'designation' })} />
+      <SamityBox />
 
       {openReq.length > 0 && (
         <button className="panel mb-4 flex w-full items-center justify-between gap-2 border-warn/50 px-3 py-2 text-left text-sm hover:border-warn" onClick={() => nav({ page: 'requests' })}>
@@ -328,5 +329,75 @@ function RosterDialog({ onClose }: { onClose: () => void }) {
         <p className="text-xs text-muted">Permanent Date and Samity Assigned Staff come out empty for anyone they have not been filled in for yet.</p>
       </div>
     </Modal>
+  );
+}
+
+/** v2.4.16: who is collecting from samities — samity-assigned staff by designation, PMF / PME. */
+function SamityBox() {
+  const { model } = useApp();
+  const n = (x: number) => x.toLocaleString('en-US');
+  const data = useMemo(() => {
+    const live = new Set(activeOffices(model).map((o) => o.id));
+    const rows = new Map<string, { pmf: number; pme: number; none: number }>();
+    let notAssigned = 0, notSet = 0;
+    for (const s of model.staff) {
+      if (s.status !== 'Active' || !live.has(s.officeId) || s.designation === 'Trainee' || s.employment === 'Trainee') continue;
+      if (s.samity !== 'Yes') { if (s.samity === 'No') notAssigned++; else notSet++; continue; }
+      const r = rows.get(s.designation || 'No designation') ?? { pmf: 0, pme: 0, none: 0 };
+      if (s.program === 'PME') r.pme++; else if (s.program === 'PMF' || s.program === 'UNITED') r.pmf++; else r.none++;
+      rows.set(s.designation || 'No designation', r);
+    }
+    const list = [...rows.entries()].map(([d, r]) => ({ d, ...r, total: r.pmf + r.pme + r.none, rec: /recovery/i.test(d) }))
+      .sort((a, z) => Number(a.rec) - Number(z.rec) || z.total - a.total);
+    const tot = list.reduce((a, r) => ({ pmf: a.pmf + r.pmf, pme: a.pme + r.pme, none: a.none + r.none }), { pmf: 0, pme: 0, none: 0 });
+    const part = (rec: boolean) => list.filter((r) => r.rec === rec).reduce((a, r) => ({ pmf: a.pmf + r.pmf, pme: a.pme + r.pme, total: a.total + r.total }), { pmf: 0, pme: 0, total: 0 });
+    const cmLoan = (d: string) => !/recovery/i.test(d) && /^(Community Manager|Assistant Branch Manager \(Loan\))/.test(d);
+    const cm = list.filter((r) => cmLoan(r.d)).reduce((a, r) => ({ pmf: a.pmf + r.pmf, pme: a.pme + r.pme, total: a.total + r.total }), { pmf: 0, pme: 0, total: 0 });
+    return { list, tot, all: tot.pmf + tot.pme + tot.none, cm, rec: part(true), notAssigned, notSet };
+  }, [model]);
+  const split = (x: { pmf: number; pme: number }) => (
+    <span className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold text-pmf">PMF</span> {n(x.pmf)}</span><span className="num"><span className="font-semibold text-pme">PME</span> {n(x.pme)}</span></span>
+  );
+  const none = data.tot.none > 0;
+  return (
+    <section className="mb-5" aria-labelledby="samity-h">
+      <h2 id="samity-h" className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted">Samity assigned</h2>
+      <div className="panel grid gap-4 p-3 sm:p-4 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
+        <div className="grid grid-cols-3 gap-3 lg:grid-cols-1">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">Total</div>
+            <div className="num mt-1 font-display text-3xl font-semibold">{n(data.all)}</div>
+            {split(data.tot)}
+          </div>
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">CM &amp; Loan</div>
+            <div className="num mt-1 font-display text-xl font-semibold">{n(data.cm.total)}</div>
+            {split(data.cm)}
+          </div>
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">Recovery</div>
+            <div className="num mt-1 font-display text-xl font-semibold">{n(data.rec.total)}</div>
+            {split(data.rec)}
+          </div>
+        </div>
+        <div className="min-w-0">
+          <div className="tbl-wrap">
+            <table className="tbl text-sm">
+              <thead><tr><th>Designation</th><th className="text-right">PMF</th><th className="text-right">PME</th>{none && <th className="text-right">No program</th>}<th className="text-right">Total</th></tr></thead>
+              <tbody>
+                {data.list.map((r) => (
+                  <tr key={r.d}><td>{r.d}</td><td className="num text-right">{n(r.pmf)}</td><td className="num text-right">{n(r.pme)}</td>{none && <td className="num text-right">{n(r.none)}</td>}<td className="num text-right font-semibold">{n(r.total)}</td></tr>
+                ))}
+                {!data.list.length && <tr><td colSpan={5} className="py-6 text-center text-muted">Nobody is tagged as samity assigned yet.</td></tr>}
+              </tbody>
+              {data.list.length > 0 && (
+                <tfoot><tr className="font-semibold"><td>Total</td><td className="num text-right">{n(data.tot.pmf)}</td><td className="num text-right">{n(data.tot.pme)}</td>{none && <td className="num text-right">{n(data.tot.none)}</td>}<td className="num text-right">{n(data.all)}</td></tr></tfoot>
+              )}
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-muted">Not assigned: {n(data.notAssigned)} · Not set: {n(data.notSet)} · Trainees are not counted.</p>
+        </div>
+      </div>
+    </section>
   );
 }
