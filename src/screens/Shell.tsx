@@ -63,7 +63,8 @@ export function Shell() {
     { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' },
     { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
     { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations' },
-    { label: 'Inactive staff', route: { page: 'inactive' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' },
+    { label: 'Trainees', route: { page: 'inactive', tab: 'trainees' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab !== 'temp' }, // v2.4.14: one national trainee list
+    { label: 'Inactive staff', route: { page: 'inactive', tab: 'temp' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab === 'temp' },
     { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
     { label: 'Permissions', route: { page: 'permissions' }, show: me.role === 'Admin', match: (r) => r.page === 'permissions' },

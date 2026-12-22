@@ -143,7 +143,7 @@ function InactiveList({ kind }: { kind: Kind }) {
               <thead>
                 {temp
                   ? <tr><th className="w-px" /><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Since</th><th>Reason</th></tr>
-                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th></tr>}
+                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th><th>Remarks</th></tr>}
               </thead>
               <tbody>
                 {rows.map((s) => {
@@ -179,6 +179,7 @@ function InactiveList({ kind }: { kind: Kind }) {
                       {office}
                       <td className="num whitespace-nowrap">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
                       <td className={cls('min-w-[12rem] text-[13px]', rem.includes('not confirmed') ? 'text-danger' : 'text-muted')}>{rem}</td>
+                      <td className="min-w-[12rem] max-w-[22rem] break-words text-[13px]">{s.remarks || <span className="text-muted">—</span>}</td>
                     </tr>
                   );
                 })}
