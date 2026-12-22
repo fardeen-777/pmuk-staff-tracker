@@ -75,7 +75,7 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
     }
     const trainee = isTrainee(s) || s.employment === 'Trainee';
     // v2.4.10: trainees are never counted — Inactive / Trainee from the training start (unless they have left)
-    if (trainee && s.status !== 'Removed') { status = 'Inactive'; inactiveType = 'Trainee'; inactiveOn = s.trainingStart || s.joinedOn || ''; inactiveNote = ''; }
+    if (trainee && s.status !== 'Removed') { status = 'Inactive'; inactiveType = 'On the job trainee'; inactiveOn = s.trainingStart || s.joinedOn || ''; inactiveNote = ''; }
     const lv = status === 'Active' ? leaveOn.get(s.id) : undefined;
     if (lv) status = 'On Leave';
     const employment = trainee ? 'Trainee' : s.employment === 'Probation' ? 'Provisional' : s.employment === 'Contractual' ? 'Contractual' : 'Permanent';
