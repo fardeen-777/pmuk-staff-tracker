@@ -131,14 +131,15 @@ function SamityTag({ s }: { s: Staff }) {
   const act = useAction();
   const can = model.me.role === 'Admin' || model.me.role === 'HO';
   const v = s.samity ?? '';
-  if (!can) return <span className={v ? 'font-medium' : 'text-muted'}>{v || 'Not set'}</span>;
+  const label = (x: string) => x === 'Yes' ? 'Samity assigned' : x === 'No' ? 'Samity not assigned' : 'Not set'; // roster download: Yes / No
+  if (!can) return <span className={v ? 'font-medium' : 'text-muted'}>{label(v)}</span>;
   return (
     <span className="inline-flex overflow-hidden rounded-lg border border-line text-xs" role="group" aria-label="Samity assigned">
       {(['Yes', 'No', ''] as const).map((x) => (
         <button key={x || 'none'} type="button" aria-pressed={v === x}
           className={cls('px-2.5 py-1', v === x ? 'bg-brand text-white' : 'hover:bg-surface-2')}
-          onClick={() => v !== x && act(() => store.setSamity([s.id], x), () => `Samity for ${s.name}: ${x || 'not set'}.`)}>
-          {x || 'Not set'}
+          onClick={() => v !== x && act(() => store.setSamity([s.id], x), () => `${s.name}: ${label(x).toLowerCase()}.`)}>
+          {label(x)}
         </button>
       ))}
     </span>
