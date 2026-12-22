@@ -239,7 +239,10 @@ function AdminHome() {
             <div className="border-b border-line px-3 py-2"><h2 className="font-display font-semibold">Regions</h2></div>
             <div className="tbl-wrap max-h-[440px]">
               <table className="tbl">
-                <thead><tr><th>Region</th><th className="text-right">Staff</th><th>Updated</th></tr></thead>
+                <thead>
+                  <tr><th rowSpan={2}>Region</th><th rowSpan={2} className="text-right">Staff</th><th colSpan={3} className="text-center">Samity</th><th rowSpan={2}>Updated</th></tr>
+                  <tr><th className="!top-[33px] text-right font-normal">Assigned</th><th className="!top-[33px] text-right font-normal">Not assigned</th><th className="!top-[33px] text-right font-normal">Not set</th></tr>
+                </thead>
                 <tbody>
                   {regionRows.map(({ r, c, upd, n }) => (
                     <tr key={r.id}>
@@ -250,9 +253,20 @@ function AdminHome() {
                         </div>
                       </td>
                       <td className="text-right"><NumLink n={c.total} /></td>
+                      <td className="num text-right">{c.samYes.toLocaleString('en-US')}</td>
+                      <td className="num text-right">{c.samNo.toLocaleString('en-US')}</td>
+                      <td className={cls('num text-right', c.samUnset ? 'text-warn' : 'text-muted')}>{c.samUnset.toLocaleString('en-US')}</td>
                       <td className="num whitespace-nowrap text-muted"><span className={cls(upd === n ? 'text-ok' : upd === 0 ? 'text-danger' : 'text-ink')}>{upd}</span> / {n}</td>
                     </tr>
                   ))}
+                  <tr className="font-semibold">
+                    <td>Total</td>
+                    <td className="num text-right">{t.total.toLocaleString('en-US')}</td>
+                    <td className="num text-right">{t.samYes.toLocaleString('en-US')}</td>
+                    <td className="num text-right">{t.samNo.toLocaleString('en-US')}</td>
+                    <td className="num text-right">{t.samUnset.toLocaleString('en-US')}</td>
+                    <td />
+                  </tr>
                 </tbody>
               </table>
             </div>

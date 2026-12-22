@@ -356,6 +356,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
                   <th>{sortBtn('name', S.name)}</th>
                   <th>{sortBtn('designation', S.designation)}</th>
                   <th>{sortBtn('program', S.program)}</th>
+                  <th>Samity</th>
                   <th>{S.remarks}</th>
                   <th>{sortBtn('joined', S.joined)}</th>
                   <th className="sticky right-0 z-[2] bg-sunken shadow-[-8px_0_8px_-8px_rgb(0_0_0/0.15)] text-right">{sort.key !== 'seniority' && <button className="link uppercase" onClick={() => setSort({ key: 'seniority', dir: 1 })}>Reset sort</button>}</th>
@@ -374,6 +375,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
                     <td className="min-w-[10rem] font-medium">{s.name}</td>
                     <td className="min-w-[11rem]">{s.designation || <span className="text-danger">Missing</span>}</td>
                     <td><ProgramChip p={s.program} need={needs(s)} /></td>
+                    <td><SamityCell s={s} /></td>
                     <td className="min-w-[10rem] max-w-[18rem] break-words"><RemarksCell s={s} /></td>
                     <td className="num whitespace-nowrap text-muted">{joinedFromId(s.staffId) ?? '—'}</td>
                     <td className="sticky right-0 z-[1] bg-surface shadow-[-8px_0_8px_-8px_rgb(0_0_0/0.15)] whitespace-nowrap"><RowActions s={s} /></td>
@@ -804,5 +806,23 @@ function RemoveDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
         </Field>
       </div>
     </Modal>
+  );
+}
+
+/** v2.4.13: samity tag on the roster. Admin and HO users change it here; everyone else sees it. Roster download: Yes / No. */
+const SAMITY_LABEL: Record<string, string> = { Yes: 'Samity assigned', No: 'Not assigned', '': 'Not set' };
+function SamityCell({ s }: { s: Staff }) {
+  const { model } = useApp();
+  const act = useAction();
+  const v = (s.samity ?? '') as '' | 'Yes' | 'No';
+  const tone = v === 'Yes' ? 'text-ok' : v === 'No' ? 'text-warn' : 'text-muted';
+  if (!(model.me.role === 'Admin' || model.me.role === 'HO')) return <span className={cls('whitespace-nowrap text-sm', tone)}>{SAMITY_LABEL[v]}</span>;
+  return (
+    <select aria-label={`Samity for ${s.name}`} className={cls('input !w-auto !py-1 text-sm', tone)} value={v}
+      onChange={(e) => { const x = e.target.value as '' | 'Yes' | 'No'; act(() => store.setSamity([s.id], x), () => `${s.name}: ${SAMITY_LABEL[x].toLowerCase()}.`); }}>
+      <option value="Yes">Samity assigned</option>
+      <option value="No">Not assigned</option>
+      <option value="">Not set</option>
+    </select>
   );
 }
