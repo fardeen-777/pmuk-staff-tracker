@@ -42,21 +42,12 @@ export function Login({ onLoggedIn, message }: { onLoggedIn: () => Promise<void>
         <section className="min-w-0">
           <div className="mb-6">
             <Logo className="w-56 max-w-full" />
-            <div className="mt-3 font-display text-xl font-semibold leading-none">{S.appName}</div>
+            <div className="mt-3 font-display text-xl font-semibold leading-tight">{S.appName}</div>
             <div className="mt-1 text-xs text-muted">{S.orgName}</div>
           </div>
           <h1 className="font-display text-3xl font-semibold leading-tight md:text-4xl">One roster for every Region, Area Office and Branch.</h1>
-          <p className="mt-3 max-w-md text-muted">{S.loginIntro} Branch Managers keep their own roster; Area and Regional Managers see their offices; HO HRM sees every change as it happens.</p>
+          <p className="mt-3 max-w-md text-muted">{S.loginIntro} One platform for HR Staff Management.</p>
 
-          <div className="mt-6 hidden max-w-md rounded-lg border border-line bg-surface p-4 md:block" aria-label="How a Staff ID reads">
-            <div className="text-xs font-medium uppercase tracking-wide text-muted">Reading a Staff ID</div>
-            <div className="mt-2 flex items-baseline gap-0.5 font-mono text-2xl tracking-wider">
-              <span className="text-muted">020159</span>
-              <span className="rounded bg-brand-soft px-1 text-brand">03</span>
-              <span className="rounded bg-brand-soft px-1 text-brand">24</span>
-            </div>
-            <div className="mt-1 text-sm text-muted">Last four digits are the joining month and year → <span className="text-ink">Joined: Mar 2024</span>. IDs are kept as text, so the leading zero stays.</div>
-          </div>
         </section>
 
         <section className="min-w-0">

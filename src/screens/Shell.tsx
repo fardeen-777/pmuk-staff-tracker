@@ -81,7 +81,7 @@ export function Shell() {
           </button>
           <button className="flex items-center gap-2" onClick={() => nav({ page: 'home' })}>
             <Mark small />
-            <span className="hidden whitespace-nowrap font-display text-base font-semibold sm:inline xl:hidden">{S.appName}</span>
+            <span className="hidden min-w-0 truncate font-display text-base font-semibold sm:inline xl:hidden">{S.appName}</span>
           </button>
           <nav className="ml-2 hidden min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] xl:flex">
             {items.filter((i) => i.show).map((i) => (

@@ -1,7 +1,7 @@
 // All fixed UI text lives here so a Bangla version can be added later (copy this object, translate the values).
 
 export const S = {
-  appName: 'PMUK Staff Tracker',
+  appName: 'PMUK Human Resource Staff Management Platform',
   orgName: 'Padakhep Manabik Unnayan Kendra · MF Field',
 
   // login
