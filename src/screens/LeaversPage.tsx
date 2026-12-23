@@ -132,7 +132,7 @@ export function LeaversPage() {
             <select id="lv-type" className="input" value={f.type} onChange={(e) => set({ type: e.target.value })}>
               <option value="">All</option>
               <option value="Normal">Resignation</option>
-              <option value="Temporary">Temporary resignation</option>
+              <option value="Temporary">On Hold / Suspended (temporary)</option>
             </select>
           </div>
         )}

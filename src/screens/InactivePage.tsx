@@ -225,7 +225,7 @@ function InactiveList({ kind }: { kind: Kind }) {
                   );
                 })}
                 {!rows.length && <tr><td colSpan={8} className="py-8 text-center text-muted">{mine.length ? 'Nobody matches these filters.'
-                  : temp ? 'Nobody has resigned temporarily. Choose “Temporary resignation” in the Resign box to record one.' : 'No trainees here yet. Add one with New hire and the designation “Trainee”.'}</td></tr>}
+                  : temp ? 'Nobody is on hold or suspended. Choose the reason “On Hold” or “Suspended” in the Resign box to record one.' : 'No trainees here yet. Add one with New hire and the designation “Trainee”.'}</td></tr>}
               </tbody>
             </table>
           </div>

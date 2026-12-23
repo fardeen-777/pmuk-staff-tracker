@@ -323,8 +323,9 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
   const { model } = useApp();
   const act = useAction();
   const direct = model.me.role === 'Admin';
-  const [type, setType] = useState<ResignType>('Normal');
   const [reasonType, setReasonType] = useState('');
+  // v2.4.26: no separate Temporary button — the reason decides (On Hold / Suspended = temporary, can rejoin)
+  const type: ResignType = reasonType === 'On Hold' || reasonType === 'Suspended' ? 'Temporary' : 'Normal';
   const [reason, setReason] = useState('');
   const [appliedOn, setApplied] = useState(direct ? '' : todayYmd());
   const [leaves, setLeaves] = useState(direct ? todayYmd() : ''); // effective date = last working day (HO HRM: required; others: optional)
@@ -359,21 +360,9 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
           <span className="font-mono">{staff.staffId}</span> · {staff.designation} · <ProgramChip p={staff.program} /> · {model.label(staff.officeId)}
         </p>
         {!direct && <Notice kind="info">{staff.name} stays on this roster while HR&Admin, the Resign admin and HO HRM validate. Until then the remarks show “{resignText({ appliedOn: appliedOn || todayYmd() })}”.</Notice>}
-        <fieldset>
-          <legend className="label">Type</legend>
-          <div className="flex flex-wrap gap-2">
-            {(['Normal', 'Temporary'] as const).map((t) => (
-              <label key={t} className={cls('btn btn-sm cursor-pointer', type === t && 'btn-primary')}>
-                <input type="radio" name="rs-type" className="sr-only" checked={type === t} onChange={() => setType(t)} />
-                {t === 'Normal' ? 'Resignation' : 'Temporary resignation'}
-              </label>
-            ))}
-          </div>
-          {temp && <p className="mt-1 text-xs text-muted">Leaves the roster and total staff, shows under Inactive staff → Temporary resigns, and can rejoin later.</p>}
-        </fieldset>
         <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
           <Field label="Reason" htmlFor="rs-rtype" error={touched && !reasonType ? 'Choose the reason.' : undefined}>
-            <select id="rs-rtype" className="input" value={reasonType} onChange={(e) => { const v = e.target.value; setReasonType(v); if (v === 'On Hold' || v === 'Suspended') setType('Temporary'); }}>
+            <select id="rs-rtype" className="input" value={reasonType} onChange={(e) => setReasonType(e.target.value)}>
               <option value="">Choose…</option>
               {RESIGN_REASONS.map((r) => <option key={r}>{r}</option>)}
             </select>
@@ -382,6 +371,7 @@ export function ResignDialog({ staff, onClose }: { staff: Staff; onClose: () => 
             <input id="rs-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={reasonType === 'Other' ? 'e.g. Higher studies, new job' : ''} />
           </Field>
         </div>
+        {temp && <p className="-mt-1 text-xs text-muted">{reasonType}: leaves the roster and total staff, shows under Inactive staff → Temporary resigns & suspended, and can rejoin later.</p>}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={direct ? 'Application date (optional)' : 'Application date'} htmlFor="rs-date" error={touched && err && reasonType && !err.startsWith('The effective') && !err.startsWith('Write') ? err : undefined} hint={appliedOn ? fmtDate(appliedOn) : undefined}>
             <input id="rs-date" type="date" className="input" max={todayYmd()} value={appliedOn} onChange={(e) => setApplied(e.target.value)} />
