@@ -554,7 +554,6 @@ function validate(s: Snapshot, o: Office, i: StaffInput, existing?: Staff): Staf
   if (!v.designation) fail('Designation is required.');
   if (isTrainee(v.designation)) v.program = '';
   else if (!v.program && needsProgram(v.designation, s.designations)) fail(`Choose PME or PMF for a ${v.designation}.`);
-  else if (!needsProgram(v.designation, s.designations)) v.program = '';
   // only people who sign in (BM, AM, RM, HR&Admin) need a date of birth: when added, or when they become one
   if (!v.dob && signsIn(v.designation, o.type) && (!existing || existing.designation !== v.designation))
     fail('Date of birth is required for a Branch Manager, Area Manager, Regional Manager or HR&Admin.');

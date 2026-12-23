@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.17 (keeps all data). Works on a v2.0 – v2.4.16 database.
+-- PMUK Staff Tracker — database update to v2.4.18 (keeps all data). Works on a v2.0 – v2.4.17 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -14,6 +14,7 @@
 --         temporarily resigned staff can rejoin (same or another office).
 -- v2.4.7: roster details (gender, home district, trainee ID, previous Staff ID, Region division, branch code)
 --         for the monthly roster download.
+-- v2.4.18: trainees can keep a program.
 -- v2.4.17: branch email and phone (branch page).
 -- v2.4.11: resignation reasons = HR's Inactive Types (On Hold / Suspended are temporary).
 -- v2.4.9: leave type / reason use HR's roster lists; removal reasons = HR's Inactive Types (Deceased → Death); Suspended can rejoin.
@@ -662,9 +663,9 @@ begin
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
-  -- v2.4: PME / PMF only for the designations that carry it; trainees never; everyone else may stay untagged
+  -- v2.4.18: PME / PMF / UNITED can be set for anyone (trainees too); required only for the designations that carry it
   if v->>'designation' = 'Trainee' then
-    v := v || jsonb_build_object('program', '', 'employment', 'Trainee');
+    v := v || jsonb_build_object('employment', 'Trainee');
   elsif v->>'employment' = 'Trainee' then
     perform app.fail('Only a Trainee can be in training. Choose Permanent, Probation or Contractual.');
   end if;
@@ -2429,4 +2430,4 @@ end $$;
 notify pgrst, 'reload schema';
 notify pgrst, 'reload config';
 
-select 'Update to v2.4.17 done' as result;
+select 'Update to v2.4.18 done' as result;

@@ -40,6 +40,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
   const me = model.me;
   const editable = canEditRoster(me, office); // edit details (EDIT switch)
   const reviewer = canReview(me, office); // "Reviewed, no changes" (REVIEW switch)
+  const reviewLabel = `Mark ${office.type === 'Branch' ? 'branch' : office.type === 'Area Office' ? 'area' : 'region'} office as reviewed`; // v2.4.18
   const remarker = canEditRemarks(me, office) && model.storage === 'database'; // remarks pencil (REMARKS switch)
   const starter = canStartRoster(me, office); // removals (HO HRM's apply at once, others wait for HO HRM)
   const hirer = canStartHire(me, office); // new hires: BM / AM / RM for their own office, HR&Admin, HO HRM
@@ -229,6 +230,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
 
   return (
     <>
+      {/* v2.4.18: "Mark branch / area / region office as reviewed" */}
       <PageHead
         eyebrow={[office.type, area, region].filter(Boolean).join(' · ')}
         title={<>{model.label(office)}{!office.isActive && <span className="chip ml-2 align-middle bg-danger-soft text-danger">Deactivated</span>}</>}
@@ -250,7 +252,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
             {hirer && <button className="btn btn-primary" onClick={() => setForm({ mode: 'add' })}><Icon name="plus" /> {admin ? S.addStaff : 'New hire'}</button>}
             {reviewer && (
               <button className="btn" onClick={() => setConfirmReview(true)} title={S.markReviewedHint}>
-                <Icon name="check" /> <span className="hidden sm:inline">{S.markReviewed}</span><span className="sm:hidden">Reviewed, no changes</span>
+                <Icon name="check" /> <span className="hidden sm:inline">{reviewLabel}</span><span className="sm:hidden">Mark as reviewed</span>
               </button>
             )}
             <button className="btn" onClick={exportRoster}><Icon name="download" /> <span className="hidden sm:inline">{S.exportExcel}</span><span className="sm:hidden">Excel</span></button>
@@ -545,7 +547,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
       )}
       {confirmReview && (
         <Modal
-          title={S.markReviewed}
+          title={reviewLabel}
           onClose={() => setConfirmReview(false)}
           footer={<>
             <button className="btn" onClick={() => setConfirmReview(false)}>{S.cancel}</button>
@@ -679,17 +681,16 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
               {options.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
           </Field>
-          {needP && (
-            <Field label={S.program} htmlFor="f-prog" error={touched && errs.program}>
-              <select id="f-prog" className="input" value={v.program} onChange={set('program')}>
-                <option value="">Choose…</option>
-                {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
-              </select>
-            </Field>
-          )}
+          {/* v2.4.18: program is always offered (PME / PMF / UNITED); required only where the designation needs it */}
+          <Field label={needP ? S.program : `${S.program} (optional)`} htmlFor="f-prog" error={touched && errs.program}>
+            <select id="f-prog" className="input" value={v.program} onChange={set('program')}>
+              <option value="">{needP ? 'Choose…' : 'None'}</option>
+              {PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </Field>
         </div>
-        <p className="-mt-1 text-xs text-muted">{trainee ? 'Trainees have no PME / PMF tag, are always on probation and are never counted in total staff. HO HRM picks the designation at confirmation.'
-          : needP ? 'Pick the program here; never write (PME) or (PMF) inside the designation.' : v.designation ? 'This designation has no PME / PMF tag.' : ''}</p>
+        <p className="-mt-1 text-xs text-muted">{trainee ? 'Trainees are never counted in total staff. HO HRM picks the designation at confirmation.'
+          : 'Pick the program here (UNITED counts with PMF); never write (PME) or (PMF) inside the designation.'}</p>
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Gender" htmlFor="f-gender">
             <select id="f-gender" className="input" value={v.gender} onChange={set('gender')}>

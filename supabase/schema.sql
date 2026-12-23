@@ -695,9 +695,9 @@ begin
   if v->>'staffId' = '' then perform app.fail('Staff ID is required.'); end if;
   if v->>'name' = '' then perform app.fail('Name is required.'); end if;
   if v->>'designation' = '' then perform app.fail('Designation is required.'); end if;
-  -- v2.4: PME / PMF only for the designations that carry it; trainees never; everyone else may stay untagged
+  -- v2.4.18: PME / PMF / UNITED can be set for anyone (trainees too); required only for the designations that carry it
   if v->>'designation' = 'Trainee' then
-    v := v || jsonb_build_object('program', '', 'employment', 'Trainee');
+    v := v || jsonb_build_object('employment', 'Trainee');
   elsif v->>'employment' = 'Trainee' then
     perform app.fail('Only a Trainee can be in training. Choose Permanent, Probation or Contractual.');
   end if;
