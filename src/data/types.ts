@@ -132,7 +132,7 @@ export interface Leave {
 }
 
 // ---------------------------------------------------------------- requests (v2.2)
-export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID' | 'REJOIN';
+export type RequestKind = 'HIRE' | 'TRANSFER' | 'RESIGN' | 'REMOVE' | 'LEAVE' | 'CONFIRM' | 'STAFFID' | 'REJOIN' | 'POSTING' | 'EXTEND';
 /** v2.4.6: removal reason used for a temporary resignation (the person can rejoin). */
 export const TEMP_RESIGNED = 'Temporarily resigned';
 export const SUSPENDED = 'Suspended';

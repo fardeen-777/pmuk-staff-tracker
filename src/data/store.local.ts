@@ -935,7 +935,12 @@ function resignAsRequest(r: Resignation): StaffRequest {
 
 /** Approve / reject. Browser mode: resignations only (HO HRM validates; a rejection withdraws it). */
 export interface RejoinInput { staffRef: string; toOfficeId: string; designation: string; date: string }
+/** v2.4.22: a trainee's final posting (new office, designation, program, effective date) and a training extension. */
+export interface PostingInput { staffRef: string; toOfficeId: string; designation: string; program: string; effectiveDate: string; note: string }
+export interface ExtendInput { staffRef: string; months: number; reason: string }
 export async function rejoinStaff(_i: RejoinInput): Promise<ActResult> { throw new Error(DB_ONLY_MSG); }
+export async function postTrainee(_i: PostingInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
+export async function extendTraining(_i: ExtendInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
 
 export async function actOnRequest(id: string, approve: boolean, note: string, effectiveOn?: string, _force?: boolean, _next?: { designation: string; program: string }): Promise<void> {
   if (approve) return validateResignation(id, effectiveOn ?? '');

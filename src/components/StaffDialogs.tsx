@@ -449,10 +449,10 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
   const { model } = useApp();
   const admin = model.me.role === 'Admin';
   const [note, setNote] = useState('');
-  const suggested = r.kind === 'TRANSFER' ? r.payload.effectiveDate : r.payload.effectiveOn || r.payload.suggestedOn;
+  const suggested = r.kind === 'TRANSFER' || r.kind === 'POSTING' ? r.payload.effectiveDate : r.payload.effectiveOn || r.payload.suggestedOn;
   const [date, setDate] = useState(suggested || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd()));
   const [busy, setBusy] = useState(false);
-  const needsDate = admin && mode === 'approve' && (r.kind === 'RESIGN' || r.kind === 'TRANSFER');
+  const needsDate = admin && mode === 'approve' && (r.kind === 'RESIGN' || r.kind === 'TRANSFER' || r.kind === 'POSTING');
   // v2.4: confirming a trainee — HO HRM picks the new designation (and PME / PMF where it needs one)
   const office = model.allOfficeById.get(r.officeId);
   const trainee = admin && mode === 'approve' && r.kind === 'CONFIRM' && isTrainee(r.designation);
@@ -495,19 +495,23 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
         <p className="text-muted">{requestWhat(r)} · started by {r.createdBy}</p>
         {mode === 'approve' && admin && r.kind !== 'LEAVE' && <Notice kind="info">Your validation finishes it, even if some steps are still waiting or rejected. They are all told.</Notice>}
         {mode === 'approve' && r.kind === 'CONFIRM' && <Notice kind="info">{admin ? `${r.name} becomes permanent and the probation remark goes away.` : 'After you, HO HRM validates; then the person becomes permanent.'}</Notice>}
+        {mode === 'approve' && r.kind === 'POSTING' && <Notice kind="info">{admin ? `${r.name} becomes permanent as ${r.payload.toDesignation}${r.toOfficeName && r.toOfficeName !== r.officeName ? ` and moves to ${r.toOfficeName}` : ''}. The remark becomes “Posted to ${r.toOfficeName ?? r.officeName}”.` : 'After you, HO HRM validates; then the posting takes effect.'}</Notice>}
+        {mode === 'approve' && r.kind === 'EXTEND' && <Notice kind="info">{admin ? `Training ends ${fmtDate(r.payload.newEnd)} instead of ${fmtDate(r.payload.oldEnd)}.` : 'After you, HO HRM validates; then the training end date changes.'}</Notice>}
         {noForm && <Notice>The filled confirmation form has not been uploaded yet. You can still go ahead.</Notice>}
         {mode === 'reject' && r.kind === 'CONFIRM' && <Notice kind="info">Nothing is removed: {r.name} stays on probation, and the remark says the deadline was exceeded once probation has ended.</Notice>}
         {mode === 'reject' && !admin && r.kind !== 'CONFIRM' && <Notice kind="info">HO HRM sees your rejection and makes the final call.</Notice>}
-        {mode === 'undo' && r.status === 'Scheduled' && <Notice>Nothing has happened yet: the scheduled {r.kind === 'TRANSFER' ? 'transfer' : 'resignation'} is dropped and {r.name} stays where they are. Everyone concerned is told.</Notice>}
+        {mode === 'undo' && r.status === 'Scheduled' && <Notice>Nothing has happened yet: the scheduled {r.kind === 'TRANSFER' ? 'transfer' : r.kind === 'POSTING' ? 'posting' : 'resignation'} is dropped and {r.name} stays where they are. Everyone concerned is told.</Notice>}
         {mode === 'undo' && r.status !== 'Scheduled' && <Notice>This reverses it: {
           r.kind === 'TRANSFER' ? `${r.name} goes back to ${r.officeName} as ${r.payload.fromDesignation}`
+            : r.kind === 'POSTING' ? `${r.name} goes back to being a trainee at ${r.officeName}, with the old remark`
+            : r.kind === 'EXTEND' ? `the training end goes back to ${fmtDate(r.payload.oldEnd)}`
             : r.kind === 'HIRE' ? `${r.name} is removed as “Added by mistake”`
             : r.kind === 'CONFIRM' ? `${r.name} goes back on probation${r.payload.oldDesignation ? ` as ${r.payload.oldDesignation}` : ''}`
             : r.kind === 'LEAVE' ? (r.payload.prev ? 'the leave goes back to how it was before this change' : 'the leave is deleted (shown as cancelled)')
             : r.kind === 'STAFFID' ? `the Staff ID goes back to ${r.payload.from}`
             : `${r.name} comes back on the roster`}. Everyone concerned is told.</Notice>}
         {needsDate && (
-          <Field label={r.kind === 'TRANSFER' ? 'Effective date' : 'Effective date (last working day)'} htmlFor="rq-date"
+          <Field label={r.kind === 'TRANSFER' || r.kind === 'POSTING' ? 'Effective date' : 'Effective date (last working day)'} htmlFor="rq-date"
             hint={<>{date ? fmtDate(date) : ''}{r.payload.appliedOn && ` · applied ${fmtDate(r.payload.appliedOn)}`}{suggested && ` · suggested ${fmtDate(suggested)}`}
               {date > todayYmd() && <span className="block text-pme">After today: it waits as “Scheduled” and takes effect on that date.</span>}</>}>
             <input id="rq-date" type="date" className="input" min={r.payload.appliedOn ?? undefined} value={date} onChange={(e) => setDate(e.target.value)} />

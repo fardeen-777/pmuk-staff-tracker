@@ -7,7 +7,7 @@
 
 import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
-  type RejoinInput, type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
+  type RejoinInput, type PostingInput, type ExtendInput, type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
 import { guessAbbr } from './designations';
 import { SUPABASE_KEY, SUPABASE_URL } from '../config';
@@ -356,6 +356,14 @@ export async function markNoticesRead(ids?: number[]): Promise<void> {
   }
   await withToken('api_notices_read', { p_ids: ids ?? null });
   listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+
+// ---------------------------------------------------------------- trainees (v2.4.22)
+export async function postTrainee(i: PostingInput): Promise<ActResult> {
+  return (await act('api_trainee_posting', { p_input: i })) as ActResult;
+}
+export async function extendTraining(i: ExtendInput): Promise<ActResult> {
+  return (await act('api_trainee_extend', { p_input: i })) as ActResult;
 }
 
 // ---------------------------------------------------------------- confirmations & files (v2.3)

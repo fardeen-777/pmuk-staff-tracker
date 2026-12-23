@@ -4,14 +4,16 @@
 // HO HRM and HO Users see everyone; field managers (BM / AM / RM / HR&Admin) see their own people in full and the country as totals.
 import { useMemo, useState } from 'react';
 import { useAction, useApp, useKeep } from '../state';
+import * as store from '../data/store';
 import { Icon, PageHead, Stat, Tabs } from '../components/ui';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { RejoinDialog } from '../components/StaffDialogs';
 import { isHeadOffice } from '../data/scope';
 import { isTrainee } from '../data/designations';
-import { isOnHold, type Staff } from '../data/types';
+import { isGeneralHo, isOnHold, type Staff } from '../data/types';
+import { ExtendDialog, PostingDialog } from '../components/TraineeDialogs';
 import { cls, fmtDate, todayYmd } from '../lib/util';
-import { probationRemark } from '../lib/requests';
+import { extensionCounts, probationRemark } from '../lib/requests';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 
 type Kind = 'trainees' | 'temp';
@@ -41,6 +43,22 @@ function InactiveList({ kind }: { kind: Kind }) {
   const me = model.me;
   const [f, setF] = useKeep(`inactive.${kind}.f`, { q: '', regionId: '', areaId: '' });
   const [rejoining, setRejoining] = useState<Staff | null>(null);
+  // v2.4.22: trainee actions — Admin and General HO users
+  const [posting, setPosting] = useState<Staff | null>(null);
+  const [extending, setExtending] = useState<Staff | null>(null);
+  const canTrainee = kind === 'trainees' && (me.role === 'Admin' || (me.role === 'HO' && isGeneralHo(me.hoRoles)));
+  const extCount = useMemo(() => extensionCounts(model.requests), [model.requests]);
+  const openBy = useMemo(() => {
+    const m = new Map<string, { posting?: typeof model.requests[number]; extend?: boolean; confirm?: boolean }>();
+    for (const r of model.requests) {
+      if (!r.staffRef || (r.status !== 'Pending' && r.status !== 'Scheduled')) continue;
+      const e = m.get(r.staffRef) ?? {};
+      if (r.kind === 'POSTING') e.posting = r; else if (r.kind === 'EXTEND' && r.status === 'Pending') e.extend = true; else if (r.kind === 'CONFIRM' && r.status === 'Pending') e.confirm = true;
+      m.set(r.staffRef, e);
+    }
+    return m;
+  }, [model.requests]);
+  const complete = (s: Staff) => act(() => store.startConfirmation(s.id), `Confirmation opened for ${s.name}. The office head and the Confirmation admin are told.`);
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
   const temp = kind === 'temp';
   const noun = temp ? 'temporarily resigned or suspended' : 'trainee';
@@ -143,7 +161,7 @@ function InactiveList({ kind }: { kind: Kind }) {
               <thead>
                 {temp
                   ? <tr><th className="w-px" /><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Since</th><th>Reason</th></tr>
-                  : <tr><th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th><th>Remarks</th></tr>}
+                  : <tr>{canTrainee && <th className="w-px" />}<th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th><th>Remarks</th></tr>}
               </thead>
               <tbody>
                 {rows.map((s) => {
@@ -172,18 +190,41 @@ function InactiveList({ kind }: { kind: Kind }) {
                     );
                   }
                   const rem = probationRemark(s);
+                  const op = openBy.get(s.id) ?? {};
+                  const ext = extCount.get(s.id) ?? 0;
+                  const busy = !!op.posting || !!op.extend;
                   return (
                     <tr key={s.id}>
+                      {canTrainee && (
+                        <td className="whitespace-nowrap align-top">
+                          <div className="flex flex-col gap-1">
+                            <button className="btn btn-sm" disabled={busy} onClick={() => setPosting(s)} aria-label={`Confirm posting of ${s.name}`}><Icon name="check" className="h-3.5 w-3.5" /> Confirm Posting</button>
+                            <div className="flex gap-1">
+                              <button className="btn btn-sm flex-1" disabled={busy || !s.trainingEnd} title={s.trainingEnd ? undefined : 'Set the training end date first (Edit)'} onClick={() => setExtending(s)}>Extend</button>
+                              <button className="btn btn-sm flex-1" disabled={busy || !!op.confirm} title={op.confirm ? 'A confirmation is already open' : 'Open the confirmation now, before training ends'} onClick={() => complete(s)}>Complete</button>
+                            </div>
+                          </div>
+                        </td>
+                      )}
                       <td className="whitespace-nowrap"><IdLink staffRef={s.id} staffId={s.staffId} /></td>
                       <td className="min-w-[9rem]"><PersonLink staffRef={s.id} name={s.name} /></td>
                       {office}
                       <td className="num whitespace-nowrap">{s.joinedOn ? fmtDate(s.joinedOn) : '—'}</td>
-                      <td className={cls('min-w-[12rem] text-[13px]', rem.includes('not confirmed') ? 'text-danger' : 'text-muted')}>{rem}</td>
+                      <td className={cls('min-w-[12rem] text-[13px]', rem.includes('not confirmed') ? 'text-danger' : 'text-muted')}>
+                        {rem}
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {op.posting && <span className={cls('chip', op.posting.status === 'Scheduled' ? 'bg-pme/10 text-pme' : 'bg-warn-soft text-warn')}>
+                            {op.posting.status === 'Scheduled' ? `Posted: ${(op.posting.toOfficeName ?? op.posting.officeName).replace(/ Branch$/i, '')} on ${fmtDate(op.posting.payload.effectiveDate)}` : 'Posting waiting'}</span>}
+                          {op.extend && <span className="chip bg-warn-soft text-warn">Extension waiting</span>}
+                          {op.confirm && <span className="chip bg-brand-soft text-brand">Confirmation open</span>}
+                          {ext > 0 && <span className="chip bg-sunken text-ink">Extended ×{ext}</span>}
+                        </div>
+                      </td>
                       <td className="min-w-[12rem] max-w-[22rem] break-words text-[13px]">{s.remarks || <span className="text-muted">—</span>}</td>
                     </tr>
                   );
                 })}
-                {!rows.length && <tr><td colSpan={7} className="py-8 text-center text-muted">{mine.length ? 'Nobody matches these filters.'
+                {!rows.length && <tr><td colSpan={8} className="py-8 text-center text-muted">{mine.length ? 'Nobody matches these filters.'
                   : temp ? 'Nobody has resigned temporarily. Choose “Temporary resignation” in the Resign box to record one.' : 'No trainees here yet. Add one with New hire and the designation “Trainee”.'}</td></tr>}
               </tbody>
             </table>
@@ -201,6 +242,8 @@ function InactiveList({ kind }: { kind: Kind }) {
         </aside>
       </div>
       {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
+      {posting && <PostingDialog staff={posting} onClose={() => setPosting(null)} />}
+      {extending && <ExtendDialog staff={extending} times={extCount.get(extending.id) ?? 0} onClose={() => setExtending(null)} />}
     </>
   );
 }

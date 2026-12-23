@@ -130,7 +130,7 @@ create index on app.leaves (staff_ref);
 -- steps: who has to validate, e.g. [{role:'HRA', scope:<region id>, label, status:'Waiting'|'Approved'|'Rejected'|'Superseded', by, at, note}]
 create table app.requests (
   id uuid primary key default gen_random_uuid(),
-  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN')),
+  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN', 'POSTING', 'EXTEND')),  -- v2.4.22: POSTING, EXTEND (trainees)
   -- v2.4.3: Scheduled = validated, waits for its effective date (transfers and resignations dated in the future)
   status text not null default 'Pending' constraint requests_status_check check (status in ('Pending', 'Scheduled', 'Approved', 'Rejected', 'Cancelled', 'Undone')),
   staff_ref uuid, staff_id text not null, name text not null, designation text not null default '', program text not null default '',
@@ -1071,9 +1071,10 @@ create function app.chain(p_kind text, o app.offices) returns jsonb language sql
       ('HIRE', 'HRA', 1), ('HIRE', 'HO_HIRING', 2), ('HIRE', 'Admin', 3),
       ('LEAVE', 'HRA', 1),
       ('CONFIRM', 'HO_CONFIRM', 1), ('CONFIRM', 'Admin', 2),
+      ('POSTING', 'HO_CONFIRM', 1), ('POSTING', 'Admin', 2), ('EXTEND', 'HO_CONFIRM', 1), ('EXTEND', 'Admin', 2),
       ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1), ('REJOIN', 'Admin', 1)) x(kind, role, n)
     where x.kind = p_kind
-      and (p_kind = 'CONFIRM' or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
+      and (p_kind in ('CONFIRM', 'POSTING', 'EXTEND') or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
   )
   select coalesce((select jsonb_agg(app.mk_step(w.role, o) order by w.n) from want w), jsonb_build_array(app.mk_step('Admin', o))) $$;
 create function app.leave_steps(o app.offices) returns jsonb language sql stable as $$ select app.chain('LEAVE', o) $$;
@@ -1108,7 +1109,7 @@ create function app.audience(r app.requests) returns table (role text, scope tex
     select st->>'role' as role, st->>'scope' as scope from jsonb_array_elements(r.steps) st
     union all select 'AM', o.area_id from app.offices o where o.id = r.office_id and o.area_id is not null
     union all select app.head_role(o), app.scope_of(app.head_role(o), o) from app.offices o where o.id = r.office_id
-    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind in ('RESIGN', 'CONFIRM', 'REMOVE')
+    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind in ('RESIGN', 'CONFIRM', 'REMOVE', 'POSTING', 'EXTEND')
     union all select 'HO_HIRING', null where r.kind = 'CONFIRM'
     union all select 'AM', t.area_id from app.offices t where t.id = r.to_office_id and t.area_id is not null
     union all select 'HRA', t.region_id from app.offices t where t.id = r.to_office_id
@@ -1141,6 +1142,10 @@ create function app.req_text(r app.requests) returns text language sql stable as
       || case when r.payload->>'training' = 'true' then ' — training ends ' else ' — probation ends ' end || app.fmt_date((r.payload->>'probationEnd')::date)
     when 'REJOIN' then 'rejoining of ' || r.name || ' (' || r.staff_id || ') at ' || coalesce((select app.label(o) from app.offices o where o.id = coalesce(r.to_office_id, r.office_id)), '')
       || ' from ' || app.fmt_date((r.payload->>'date')::date)
+    when 'POSTING' then 'final posting of trainee ' || r.name || ' (' || r.staff_id || ') from ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
+      || ' to ' || coalesce((select app.label(o) from app.offices o where o.id = r.to_office_id), '') || ' as ' || coalesce(r.payload->>'toDesignation', '')
+    when 'EXTEND' then 'training extension for ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
+      || ': ' || coalesce(r.payload->>'months', '?') || ' month(s), training now ends ' || app.fmt_date((r.payload->>'newEnd')::date)
     when 'STAFFID' then 'Staff ID change for ' || r.name || ': ' || coalesce(r.payload->>'from', '') || ' → ' || coalesce(r.payload->>'to', '')
       || ', ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     else 'removal of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
@@ -1159,14 +1164,14 @@ create function app.j_request(r app.requests) returns jsonb language sql stable 
 create function app.check_open(p_staff uuid) returns void language plpgsql stable as $$
 declare k text;
 begin
-  select kind into k from app.requests where staff_ref = p_staff and status = 'Pending' and kind in ('TRANSFER', 'RESIGN', 'REMOVE') limit 1;
+  select kind into k from app.requests where staff_ref = p_staff and status = 'Pending' and kind in ('TRANSFER', 'RESIGN', 'REMOVE', 'POSTING') limit 1;
   if k is not null then
-    perform app.fail('This person already has a ' || lower(case k when 'TRANSFER' then 'transfer' when 'RESIGN' then 'resignation' else 'removal' end)
+    perform app.fail('This person already has a ' || lower(case k when 'TRANSFER' then 'transfer' when 'RESIGN' then 'resignation' when 'POSTING' then 'final posting' else 'removal' end)
       || ' request waiting. Finish or cancel that one first.');
   end if;
   select kind into k from app.requests where staff_ref = p_staff and status = 'Scheduled' limit 1;
   if k is not null then
-    perform app.fail('This person already has a ' || case k when 'TRANSFER' then 'transfer' else 'resignation' end
+    perform app.fail('This person already has a ' || case k when 'TRANSFER' then 'transfer' when 'POSTING' then 'final posting' else 'resignation' end
       || ' scheduled. HO HRM can undo it on the ' || case k when 'TRANSFER' then 'Transfers' else 'Resignations' end || ' page.');
   end if;
 end $$;
@@ -1265,7 +1270,7 @@ create function app.schedule(a app.actor, r app.requests, n text, p_eff date) re
 declare adm boolean := a.role = 'Admin';
 begin
   update app.requests set status = 'Scheduled', decided_by = app.actor_label(a), decided_at = now(), decision_note = coalesce(n, ''),
-    payload = payload || jsonb_build_object(case when kind = 'TRANSFER' then 'effectiveDate' else 'effectiveOn' end, p_eff, 'scheduledBy', a.user_id),
+    payload = payload || jsonb_build_object(case when kind in ('TRANSFER', 'POSTING') then 'effectiveDate' else 'effectiveOn' end, p_eff, 'scheduledBy', a.user_id),
     steps = (select coalesce(jsonb_agg(case
         when adm and st->>'role' = 'Admin' then st || jsonb_build_object('status', 'Approved', 'by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'note', n)
         when adm and st->>'status' = 'Waiting' then st || jsonb_build_object('status', 'Superseded', 'note', 'HO HRM validated before this step')
@@ -1301,6 +1306,11 @@ begin
         if t.id is null or not t.is_active then perform app.fail('The destination office is closed.'); end if;
         tr := app.do_transfer(a, cur, f, t, x.payload);
         res := tr.id::text;
+      elsif x.kind = 'POSTING' then
+        select * into t from app.offices where id = x.to_office_id;
+        if t.id is null or not t.is_active then perform app.fail('The destination office is closed.'); end if;
+        update app.requests set payload = payload || app.do_posting(a, cur, f, t, x.payload, x.id) where id = x.id;
+        res := cur.id::text;
       else
         eff := (x.payload->>'effectiveOn')::date;
         cur := app.do_remove(a, cur, app.resign_reason(x.payload), app.resign_note(x.payload), eff);
@@ -1624,6 +1634,18 @@ begin
       if eff > app.today() then return app.schedule(a, r, n, eff); end if;
       tr := app.do_transfer(a, cur, o, t, r.payload);
       res := tr.id::text;
+    elsif r.kind = 'POSTING' then
+      select * into t from app.offices where id = r.to_office_id;
+      if not t.is_active then perform app.fail('The destination office is deactivated.'); end if;
+      eff := coalesce(p_effective_on, nullif(r.payload->>'effectiveDate', '')::date);
+      if eff is null then perform app.fail('Choose the effective date of the posting.'); end if;
+      update app.requests set payload = payload || jsonb_build_object('effectiveDate', eff) where id = r.id returning * into r;
+      if eff > app.today() then return app.schedule(a, r, n, eff); end if;
+      update app.requests set payload = payload || app.do_posting(a, cur, o, t, r.payload, r.id) where id = r.id returning * into r;
+      res := cur.id::text;
+    elsif r.kind = 'EXTEND' then
+      perform app.do_extend(a, cur, o, r);
+      res := cur.id::text;
     elsif r.kind = 'RESIGN' then
       if p_effective_on is null then perform app.fail('Choose the date the person leaves (last working day).'); end if;
       if p_effective_on < nullif(r.payload->>'appliedOn', '')::date then perform app.fail('The leaving date cannot be before the application date.'); end if;
@@ -1789,6 +1811,28 @@ begin
     cur := app.set_staff_id(a, cur, r.payload->>'from');
   elsif r.kind = 'TRANSFER' then
     perform app.undo_transfer(a, r.result_ref::uuid);
+  elsif r.kind = 'POSTING' then
+    -- v2.4.22: back to trainee at the training branch, remarks as before
+    if r.payload ? 'transferId' then perform app.undo_transfer(a, (r.payload->>'transferId')::uuid); end if;
+    select * into cur from app.staff where id = r.staff_ref for update;
+    if cur.id is null or cur.status <> 'Active' then perform app.fail('Cannot undo: ' || r.name || ' is no longer active.'); end if;
+    select * into o from app.offices where id = cur.office_id;
+    update app.staff set designation = coalesce(r.payload->>'oldDesignation', 'Trainee'), program = coalesce(r.payload->>'oldProgram', ''),
+      employment = coalesce(r.payload->>'oldEmployment', 'Trainee'), confirmed_on = nullif(r.payload->>'oldConfirmedOn', '')::date,
+      remarks = coalesce(r.payload->>'oldRemarks', remarks), updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+    perform app.stamp(o.id, a);
+    perform app.log(a, 'CONFIRM', o, cur, jsonb_build_array(jsonb_build_object('field', 'Employment', 'from', 'Permanent', 'to', 'Trainee')),
+      'Final posting undone by HO HRM. Back in training.', r.id::text);
+  elsif r.kind = 'EXTEND' then
+    select * into cur from app.staff where id = r.staff_ref for update;
+    if cur.id is null then perform app.fail('Staff record not found.'); end if;
+    if cur.training_end is distinct from (r.payload->>'newEnd')::date then perform app.fail('The training end date has changed since; change it by editing.'); end if;
+    select * into o from app.offices where id = cur.office_id;
+    update app.staff set training_end = (r.payload->>'oldEnd')::date, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+    update app.requests set status = 'Cancelled', decision_note = 'Training extension undone' where kind = 'CONFIRM' and status = 'Pending' and staff_ref = cur.id;
+    perform app.stamp(o.id, a);
+    perform app.log(a, 'EDIT', o, cur, jsonb_build_array(jsonb_build_object('field', 'Training ends', 'from', app.ymd((r.payload->>'newEnd')::date), 'to', app.ymd((r.payload->>'oldEnd')::date))),
+      'Training extension undone by HO HRM.', r.id::text);
   elsif r.kind = 'REJOIN' then
     if r.payload ? 'transferId' then perform app.undo_transfer(a, (r.payload->>'transferId')::uuid); end if;
     select * into cur from app.staff where id = r.staff_ref for update;
@@ -1980,6 +2024,127 @@ begin
     app.chain('CONFIRM', o));
   perform app.notify_all(r, 'Confirmation opened by ' || app.actor_label(a) || ': ' || app.req_text(r) || '.', a);
   perform app.log(a, 'REQUEST', o, st, '[]', 'Confirmation opened: ' || app.req_text(r), r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
+end $$;
+
+
+-- ---- v2.4.22: trainees — Confirm Posting (final branch + designation, ends training) and Extend training ----------------------
+/** Admins and General HO users (all four HO admin roles) start trainee postings and extensions. */
+create function app.can_trainee_act(a app.actor) returns boolean language sql immutable as $$
+  select a.role = 'Admin' or (a.role = 'HO' and coalesce(a.ho_roles, '{}') @> array['HIRING', 'TRANSFER', 'RESIGN', 'CONFIRM']::text[]) $$;
+create function app.is_trainee(s app.staff) returns boolean language sql immutable as $$
+  select s.designation = 'Trainee' or s.employment = 'Trainee' $$;
+
+/** Final posting: move to the posting office (if different), new designation / program, permanent from the effective date.
+    "Final posting …" remarks are replaced by "Posted to <office>". Returns what undo needs. */
+create function app.do_posting(a app.actor, cur app.staff, f app.offices, t app.offices, p jsonb, p_req uuid) returns jsonb language plpgsql as $$
+declare tr app.transfers; d text := p->>'toDesignation'; np text := coalesce(p->>'toProgram', ''); eff date := (p->>'effectiveDate')::date;
+  out jsonb; rm text; ch jsonb := '[]';
+begin
+  out := jsonb_build_object('oldDesignation', cur.designation, 'oldProgram', cur.program, 'oldEmployment', cur.employment,
+    'oldConfirmedOn', cur.confirmed_on, 'oldRemarks', cur.remarks);
+  if t.id <> f.id then
+    tr := app.do_transfer(a, cur, f, t, p || jsonb_build_object('note', btrim('Final posting after training. ' || coalesce(p->>'note', ''))));
+    out := out || jsonb_build_object('transferId', tr.id);
+    select * into cur from app.staff where id = cur.id;
+  end if;
+  rm := btrim(regexp_replace(coalesce(cur.remarks, ''), '\s*(·\s*)?Final posting[^·]*', '', 'gi'));
+  rm := btrim(regexp_replace(rm, '^·\s*', ''));
+  rm := case when rm = '' then '' else rm || ' · ' end || 'Posted to ' || t.name;
+  if cur.designation <> d then ch := ch || jsonb_build_object('field', 'Designation', 'from', cur.designation, 'to', d); end if;
+  ch := ch || jsonb_build_object('field', 'Employment', 'from', 'Trainee', 'to', 'Permanent');
+  update app.staff set designation = d, program = np, employment = 'Permanent', confirmed_on = eff, remarks = rm,
+    updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  update app.requests set status = 'Cancelled', decision_note = 'Replaced by the final posting'
+    where kind in ('CONFIRM', 'EXTEND') and status = 'Pending' and staff_ref = cur.id;
+  perform app.stamp(t.id, a);
+  perform app.log(a, 'CONFIRM', t, cur, ch, 'Final posting after training: ' || app.label(t) || ' as ' || d
+    || case when np <> '' then ' (' || np || ')' else '' end || ', effective ' || app.fmt_date(eff) || '.', p_req::text);
+  return out;
+end $$;
+
+create function app.do_extend(a app.actor, cur app.staff, o app.offices, r app.requests) returns void language plpgsql as $$
+begin
+  if not app.is_trainee(cur) then perform app.fail(cur.name || ' is no longer a trainee.'); end if;
+  if cur.training_end is distinct from (r.payload->>'oldEnd')::date then
+    perform app.fail('The training end date of ' || cur.name || ' has changed since this request (now ' || coalesce(app.fmt_date(cur.training_end), 'not set') || '). Reject it.');
+  end if;
+  update app.staff set training_end = (r.payload->>'newEnd')::date, updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
+  -- the confirmation for the old end date is no longer due; a new one opens 15 days before the new end
+  update app.requests set status = 'Cancelled', decision_note = 'Training extended to ' || app.fmt_date(cur.training_end)
+    where kind = 'CONFIRM' and status = 'Pending' and staff_ref = cur.id;
+  perform app.stamp(o.id, a);
+  perform app.log(a, 'EDIT', o, cur, jsonb_build_array(jsonb_build_object('field', 'Training ends', 'from', r.payload->>'oldEnd', 'to', r.payload->>'newEnd')),
+    'Training extended by ' || (r.payload->>'months') || ' month(s)' || coalesce(' · ' || nullif(r.payload->>'reason', ''), '') || '.', r.id::text);
+end $$;
+
+create function public.api_trainee_posting(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; f app.offices; t app.offices; r app.requests; p jsonb;
+  d text := btrim(coalesce(p_input->>'designation', '')); np text := coalesce(p_input->>'program', ''); eff date; out jsonb;
+begin
+  if not app.can_trainee_act(a) then perform app.fail('Only HO HRM and General HO users can confirm a trainee''s posting.'); end if;
+  select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
+  if cur.id is null or cur.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  if not app.is_trainee(cur) then perform app.fail(cur.name || ' is not a trainee.'); end if;
+  select * into f from app.offices where id = cur.office_id;
+  select * into t from app.offices where id = p_input->>'toOfficeId';
+  if t.id is null then perform app.fail('Choose the branch of the posting.'); end if;
+  if not t.is_active then perform app.fail('That office is closed.'); end if;
+  if d = '' or d = 'Trainee' then perform app.fail('Choose the designation at the posting.'); end if;
+  if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
+  if np not in ('', 'PME', 'PMF', 'UNITED') then np := ''; end if;
+  if np = '' and app.needs_program(d) then perform app.fail('Choose PME, PMF or UNITED for a ' || d || '.'); end if;
+  if coalesce(p_input->>'effectiveDate', '') = '' then perform app.fail('Choose the effective date.'); end if;
+  eff := (p_input->>'effectiveDate')::date;
+  perform app.check_open(cur.id);
+  if exists (select 1 from app.requests q where q.staff_ref = cur.id and q.status = 'Pending' and q.kind = 'EXTEND') then
+    perform app.fail('A training extension for ' || cur.name || ' is waiting. Finish or cancel it first.');
+  end if;
+  p := jsonb_build_object('toDesignation', d, 'toProgram', np, 'fromDesignation', cur.designation, 'effectiveDate', eff,
+    'note', btrim(coalesce(p_input->>'note', '')), 'requestedBy', app.actor_label(a));
+  r := app.new_request(a, 'POSTING', cur, f, t, p, app.chain('POSTING', f));
+  if a.role = 'Admin' then
+    if eff > app.today() then
+      r := app.schedule(a, r, '', eff);
+      return jsonb_build_object('applied', false, 'scheduled', true, 'requestId', r.id);
+    end if;
+    out := app.do_posting(a, cur, f, t, p, r.id);
+    update app.requests set payload = payload || out where id = r.id returning * into r;
+    perform app.record_direct(a, r, cur.id::text);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
+  end if;
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ', effective ' || app.fmt_date(eff) || '.', a);
+  perform app.log(a, 'REQUEST', f, cur, '[]', 'Final posting requested: ' || app.label(t) || ' as ' || d || ', effective ' || app.fmt_date(eff) || '.', r.id::text, t);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
+end $$;
+
+create function public.api_trainee_extend(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); cur app.staff; o app.offices; r app.requests; p jsonb;
+  m int := coalesce(nullif(p_input->>'months', '')::int, 0); rs text := btrim(coalesce(p_input->>'reason', '')); ne date;
+begin
+  if not app.can_trainee_act(a) then perform app.fail('Only HO HRM and General HO users can extend training.'); end if;
+  select * into cur from app.staff where id = (p_input->>'staffRef')::uuid for update;
+  if cur.id is null or cur.status <> 'Active' then perform app.fail('This person is not on the active roster.'); end if;
+  if not app.is_trainee(cur) then perform app.fail(cur.name || ' is not a trainee.'); end if;
+  if cur.training_end is null then perform app.fail('Set the training end date of ' || cur.name || ' first (Edit).'); end if;
+  if m < 1 or m > 6 then perform app.fail('Extend by 1 to 6 months.'); end if;
+  if rs = '' then perform app.fail('Write why the training is extended.'); end if;
+  if exists (select 1 from app.requests q where q.staff_ref = cur.id and q.status in ('Pending', 'Scheduled') and q.kind in ('EXTEND', 'POSTING')) then
+    perform app.fail('A posting or extension for ' || cur.name || ' is already waiting. Finish or cancel it first.');
+  end if;
+  ne := (cur.training_end + (m * interval '1 month'))::date;
+  select * into o from app.offices where id = cur.office_id;
+  p := jsonb_build_object('months', m, 'reason', rs, 'oldEnd', cur.training_end, 'newEnd', ne, 'requestedBy', app.actor_label(a));
+  r := app.new_request(a, 'EXTEND', cur, o, null, p, app.chain('EXTEND', o));
+  if a.role = 'Admin' then
+    perform app.do_extend(a, cur, o, r);
+    perform app.record_direct(a, r, cur.id::text);
+    return jsonb_build_object('applied', true, 'requestId', r.id);
+  end if;
+  perform app.notify_all(r, app.actor_label(a) || ' requested: ' || app.req_text(r) || ' · ' || rs, a);
+  perform app.log(a, 'REQUEST', o, cur, '[]', 'Training extension requested: ' || m || ' month(s), to ' || app.fmt_date(ne) || ' · ' || rs, r.id::text);
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
