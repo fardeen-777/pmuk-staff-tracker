@@ -22,11 +22,17 @@ export type ActionType =
   | 'ADD' | 'EDIT' | 'REMOVE' | 'RESTORE' | 'TRANSFER' | 'LEAVE' | 'REVIEWED'
   | 'LOGIN' | 'USER_ADMIN' | 'IMPORT' | 'OFFICE_ADMIN' | 'SETTINGS' | 'RESIGN' | 'PASSWORD' | 'REQUEST' | 'CONFIRM' | 'FILE';
 /** HO admin categories (v2.3), ticked per HO User in Admin → Users. */
-export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM';
-export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin' };
+export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM' | 'DELETE';
+export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin', DELETE: 'Can delete records' };
+/** The four admin categories (a General HO user has all four). DELETE (v2.4.24) is separate. */
+export const ADMIN_HO_ROLES: HoRole[] = ['HIRING', 'TRANSFER', 'RESIGN', 'CONFIRM'];
 /** v2.4.19: an HO user with all four admin roles is a "General HO user". */
-export const isGeneralHo = (r?: HoRole[] | null) => (Object.keys(HO_ROLE_LABEL) as HoRole[]).every((k) => (r ?? []).includes(k));
-export const hoRolesLabel = (r?: HoRole[] | null, sep = ' · ') => isGeneralHo(r) ? 'General HO user' : (r ?? []).map((x) => HO_ROLE_LABEL[x]).join(sep);
+export const isGeneralHo = (r?: HoRole[] | null) => ADMIN_HO_ROLES.every((k) => (r ?? []).includes(k));
+export const hoRolesLabel = (r?: HoRole[] | null, sep = ' · ') => isGeneralHo(r) ? ['General HO user', ...((r ?? []).includes('DELETE') ? [HO_ROLE_LABEL.DELETE] : [])].join(sep) : (Object.keys(HO_ROLE_LABEL) as HoRole[]).filter((k) => (r ?? []).includes(k)).map((x) => HO_ROLE_LABEL[x]).join(sep);
+/** v2.4.24: Admin, and HO users with the DELETE role, may delete (hide) and restore records. */
+export const canDeleteRecords = (me: { role: string; hoRoles?: HoRole[] }) => me.role === 'Admin' || (me.role === 'HO' && !!me.hoRoles?.includes('DELETE'));
+export type DeletedKind = 'REQUEST' | 'TRANSFER' | 'LEAVE' | 'LEAVER';
+export interface DeletedRec { kind: DeletedKind; ref: string; at: string; by: string; note: string }
 export type Employment = 'Permanent' | 'Probation' | 'Trainee' | 'Contractual';
 
 export interface Region { id: string; name: string; division?: string }

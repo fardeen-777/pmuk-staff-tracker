@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.22.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.24.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.22 (keeps all data). Works on a v2.0 – v2.4.21 database.
+-- PMUK Staff Tracker — database update to v2.4.24 (keeps all data). Works on a v2.0 – v2.4.23 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -175,6 +175,12 @@ create table if not exists app.office_comments (
 );
 create index if not exists office_comments_office_idx on app.office_comments (office_id);
 create table if not exists app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+-- v2.4.24: records hidden by Admin / HO users with the DELETE role (recoverable). kind: REQUEST, TRANSFER, LEAVE, LEAVER (a person on the Resignations / Removed list)
+create table if not exists app.deleted_records (
+  kind text not null check (kind in ('REQUEST', 'TRANSFER', 'LEAVE', 'LEAVER')), ref text not null,
+  deleted_at timestamptz not null default now(), deleted_by text not null, deleted_by_user text, note text not null default '',
+  primary key (kind, ref)
+);
 -- Trainee on every designation list, and the PME / PMF tick per designation
 update app.meta set value = value || coalesce((select jsonb_agg(t) from jsonb_array_elements(${q(JSON.stringify(['Region', 'Area', 'Branch'].map((l) => trainee(l, 99))))}::jsonb) t
     where not exists (select 1 from jsonb_array_elements(app.meta.value) x where x->>'name' = 'Trainee' and x->>'level' = t->>'level')), '[]'::jsonb)
@@ -194,7 +200,7 @@ create table if not exists app.notice_reads (user_id text not null, notice_id bi
 do $$
 declare t text;
 begin
-  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments'] loop
+  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records'] loop
     if not exists (select 1 from pg_trigger where tgname = 'bump' and tgrelid = ('app.' || t)::regclass) then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -226,5 +232,5 @@ ${reload}
 
 select 'Update to v2.4.22 done' as result;
 `;
-writeFileSync('supabase/update-2.4.22.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.22.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.24.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.24.sql', update.length / 1024 | 0, 'KB');

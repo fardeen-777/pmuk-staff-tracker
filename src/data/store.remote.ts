@@ -5,7 +5,7 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
+import type { Activity, Actor, Area, DeletedKind, DeletedRec, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
   type RejoinInput, type PostingInput, type ExtendInput, type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
@@ -40,6 +40,7 @@ interface Loaded {
   comments?: OfficeComment[];
   commentSeen?: Record<string, string>;
   traineeTotals?: Record<string, number>;
+  deleted?: DeletedRec[]; // v2.4.24
   tempResignTotals?: Record<string, number>;
   designations: Designation[];
   settings: Settings;
@@ -223,15 +224,22 @@ export async function loadModel(): Promise<Model> {
   const areaIds = new Set(offices.map((o) => o.areaId).filter(Boolean) as string[]);
   const allOfficeById = new Map(d.allOffices.map((o) => [o.id, o]));
   const lab = labeller(d);
+  // v2.4.24: deleted records are taken out of every list; deleters keep them aside for the "Deleted" filter
+  const deleted = d.deleted ?? [];
+  const del = new Set(deleted.map((x) => x.kind + '|' + x.ref));
+  const isDel = (k: string, id: string) => del.has(k + '|' + id);
+  const reqs = d.requests ?? [];
   return {
     me: d.me,
     regions: d.regions.filter((r) => wide || regionIds.has(r.id)),
     areas: d.areas.filter((a) => wide || areaIds.has(a.id)),
     offices,
     staff: d.staff,
-    transfers: d.transfers,
-    leaves: d.leaves,
-    requests: d.requests ?? [],
+    transfers: d.transfers.filter((t) => !isDel('TRANSFER', t.id)),
+    leaves: d.leaves.filter((l) => !isDel('LEAVE', l.id)),
+    requests: reqs.filter((r) => !isDel('REQUEST', r.id)),
+    deleted,
+    hidden: { transfers: d.transfers.filter((t) => isDel('TRANSFER', t.id)), leaves: d.leaves.filter((l) => isDel('LEAVE', l.id)), requests: reqs.filter((r) => isDel('REQUEST', r.id)) },
     notices: d.notices ?? [],
     files: d.files ?? [],
     perms: d.perms ?? [],
@@ -356,6 +364,14 @@ export async function markNoticesRead(ids?: number[]): Promise<void> {
   }
   await withToken('api_notices_read', { p_ids: ids ?? null });
   listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+
+// ---------------------------------------------------------------- delete / restore records (v2.4.24)
+export async function deleteRecord(kind: DeletedKind, ref: string, note: string): Promise<void> {
+  await act('api_record_delete', { p_kind: kind, p_ref: ref, p_note: note });
+}
+export async function restoreRecord(kind: DeletedKind, ref: string): Promise<void> {
+  await act('api_record_restore', { p_kind: kind, p_ref: ref });
 }
 
 // ---------------------------------------------------------------- trainees (v2.4.22)

@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
-import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { countRequests, DeletedList, DeleteRecordButton, deletedCount, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { canDeleteRecords } from '../data/types';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { GLOBAL_ORDER } from '../data/designations';
 import { REMOVE_REASONS, TEMP_RESIGNED, type Staff, type StaffRequest } from '../data/types';
@@ -27,7 +28,12 @@ export function LeaversPage() {
   const kind = tab === 'resign' ? 'RESIGN' as const : 'REMOVE' as const;
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
 
-  const gone = useMemo(() => model.staff.filter((s) => s.status === 'Removed'), [model.staff]);
+  // v2.4.24: leavers whose record was deleted are left out of this page
+  const hiddenLeavers = useMemo(() => new Set((model.deleted ?? []).filter((d) => d.kind === 'LEAVER').map((d) => d.ref)), [model.deleted]);
+  const gone = useMemo(() => model.staff.filter((s) => s.status === 'Removed' && !hiddenLeavers.has(s.id)), [model.staff, hiddenLeavers]);
+  const canDel = canDeleteRecords(model.me);
+  const delMatch = (d: { kind: string; ref: string }) => d.kind === 'LEAVER' ? (() => { const s = model.staff.find((x) => x.id === d.ref); return !!s && (tab === 'resign') === isResign(s); })()
+    : d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === kind);
   /** The finished request behind each leaver (latest one), for "started by". */
   const reqOf = useMemo(() => {
     const m = new Map<string, StaffRequest>();
@@ -74,7 +80,7 @@ export function LeaversPage() {
 
   const resigned = gone.filter(isResign);
   const reasons = REASONS.filter((r) => r !== 'Resigned' && gone.some((s) => s.removedReason === r));
-  const counts = { ...countRequests(model.requests, [kind]), Done: gone.filter((s) => (tab === 'resign') === isResign(s)).length };
+  const counts = { ...countRequests(model.requests, [kind]), Done: gone.filter((s) => (tab === 'resign') === isResign(s)).length, Deleted: deletedCount(model, delMatch) };
   const dueThisMonth = ['Waiting', 'Scheduled'].flatMap((st) => requestsWith(model.requests, ['RESIGN'], st as 'Waiting')).filter((r) => dueOn(r) >= monthStart && dueOn(r) <= monthEnd).length;
   const areas = model.areas.filter((a) => !f.regionId || a.regionId === f.regionId);
   const designations = [...new Set(gone.map((s) => s.designation))].sort((a, z) => {
@@ -188,23 +194,25 @@ export function LeaversPage() {
           Due this month only <span className="text-muted">(effective date in {new Date().toLocaleString('en-GB', { month: 'long' })})</span>
         </label>
       )}
-      {status !== 'Done' ? (
+      {status === 'Deleted' ? <DeletedList match={delMatch} />
+      : status !== 'Done' ? (
         <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} ${tab === 'resign' ? 'resignations' : 'removals'}.`} />
       ) : <>
       <div className="mb-2 text-sm text-muted">{rows.length} {tab === 'resign' ? 'resignation' : 'removal'}{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr>{admin && <th className="w-px" />}<th>Left on</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Reason</th><th>Started by</th><th>Validated by</th></tr>
+            <tr>{(admin || canDel) && <th className="w-px" />}<th>Left on</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Reason</th><th>Started by</th><th>Validated by</th></tr>
           </thead>
           <tbody>
             {rows.map((s) => {
               const o = officeOf(s), r = reqOf.get(s.id);
               return (
                 <tr key={s.id}>
-                  {admin && (
+                  {(admin || canDel) && (
                     <td className="whitespace-nowrap">
-                      {undoing === s.id
+                      {canDel && <span className="mr-1"><DeleteRecordButton kind="LEAVER" refId={s.id} what={`${tab === 'resign' ? 'resignation' : 'removal'} record of ${s.name}`} /></span>}
+                      {!admin ? null : undoing === s.id
                         ? <><button className="btn btn-sm btn-danger" onClick={() => bringBack(s)}>Bring back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
                         : <button className="btn btn-sm" onClick={() => setUndoing(s.id)} aria-label={`Undo for ${s.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
                     </td>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, type AdminTab } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, Tabs } from '../components/ui';
-import { HO_ROLE_LABEL, hoRolesLabel, isGeneralHo, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
+import { ADMIN_HO_ROLES, HO_ROLE_LABEL, hoRolesLabel, isGeneralHo, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
 import { OfficeSelect } from '../components/StaffDialogs';
 import { guessAbbr, isTrainee, needsProgram, NEEDS_PROGRAM } from '../data/designations';
 import { roleForStaff } from '../data/scope';
@@ -157,6 +157,7 @@ const HO_ROLE_HINT: Record<HoRole, string> = {
   TRANSFER: 'Validates transfers',
   RESIGN: 'Validates resignations; can start a BM / AM / RM resignation',
   CONFIRM: 'Sends confirmation forms and validates confirmations; sees Probations',
+  DELETE: 'Can delete records from Transfers, Resignations, Leave and Confirmations, and restore them',
 };
 
 function UserForm({ user, onClose }: { user: User | null; onClose: () => void }) {
@@ -202,7 +203,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
             <legend className="px-1 text-sm font-medium">Admin roles</legend>
             <label className="mb-2 flex items-start gap-2 rounded-md bg-brand-soft p-2 text-sm">
               <input type="checkbox" className="mt-0.5 h-4 w-4" checked={isGeneralHo(v.hoRoles)}
-                onChange={(e) => set({ hoRoles: e.target.checked ? (Object.keys(HO_ROLE_LABEL) as HoRole[]) : [] })} />
+                onChange={(e) => set({ hoRoles: [...(e.target.checked ? ADMIN_HO_ROLES : []), ...v.hoRoles.filter((x) => x === 'DELETE')] })} />
               <span><span className="font-medium">General HO user</span><span className="block text-xs text-muted">All four below: hiring, resignations, transfers and confirmations.</span></span>
             </label>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -214,6 +215,7 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
                 </label>
               ))}
             </div>
+            <p className="mt-2 text-xs text-muted">“Can delete records” is separate from the General HO user tick. Admin can always delete.</p>
           </fieldset>
         )}
         {(v.role === 'RM' || v.role === 'HRA') && (

@@ -3,7 +3,8 @@ import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { LeaveDialog, LeaveStatusChip, RequestDecision } from '../components/StaffDialogs';
-import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { countRequests, DeletedList, DeleteRecordButton, deletedCount, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { canDeleteRecords } from '../data/types';
 import { LEAVE_CATEGORIES, LEAVE_TYPES, type Leave, type StaffRequest } from '../data/types';
 import { leaveDays, leaveStatus, type LeaveStatus } from '../lib/leave';
 import { fmtDate } from '../lib/util';
@@ -29,7 +30,8 @@ export function LeavePage() {
     }
     return m;
   }, [model.requests]);
-  const counts = { ...countRequests(model.requests, ['LEAVE']), Done: model.leaves.filter((l) => !l.cancelled).length };
+  const counts = { ...countRequests(model.requests, ['LEAVE']), Done: model.leaves.filter((l) => !l.cancelled).length, Deleted: deletedCount(model, (d) => d.kind === 'LEAVE' || (d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === 'LEAVE'))) };
+  const canDel = canDeleteRecords(model.me);
   const reqRows = status === 'Done' ? [] : requestsWith(model.requests, ['LEAVE'], status).filter((r) => {
     const q = f.q.trim().toLowerCase();
     return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
@@ -156,23 +158,25 @@ export function LeavePage() {
       </div>
 
       <StatusFilter value={status} onChange={setStatus} counts={counts} />
-      {status !== 'Done' ? (
+      {status === 'Deleted' ? <DeletedList match={(d) => d.kind === 'LEAVE' || (d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === 'LEAVE'))} />
+      : status !== 'Done' ? (
         <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} leave requests.`} />
       ) : <>
       <div className="mb-2 text-sm text-muted">{rows.length} leave record{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr>{admin && <th className="w-px" />}<th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Leave type</th><th>Reason</th><th>Note</th><th>Recorded by</th></tr>
+            <tr>{(admin || canDel) && <th className="w-px" />}<th>Status</th><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>First day</th><th>Last day</th><th className="text-right">Days</th><th>Leave type</th><th>Reason</th><th>Note</th><th>Recorded by</th></tr>
           </thead>
           <tbody>
             {rows.map((l) => {
               const nowAt = officeOf(l);
               return (
                 <tr key={l.id} className="cursor-pointer" onClick={() => setOpen(l)}>
-                  {admin && (
+                  {(admin || canDel) && (
                     <td className="whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                      {reqOf.has(l.id) && !(l.cancelled && !reqOf.get(l.id)!.payload.prev) && (
+                      {canDel && <span className="mr-1"><DeleteRecordButton kind="LEAVE" refId={l.id} what={`leave record of ${l.name} (${fmtDate(l.from)} – ${fmtDate(l.to)})`} /></span>}
+                      {admin && reqOf.has(l.id) && !(l.cancelled && !reqOf.get(l.id)!.payload.prev) && (
                         <button className="btn btn-sm" onClick={() => setUndoing(reqOf.get(l.id)!)} aria-label={`Undo leave of ${l.name}`} title={reqOf.get(l.id)!.payload.prev ? 'Put back the dates before the last change' : 'Delete this leave'}>
                           <Icon name="undo" className="h-3.5 w-3.5" /> Undo
                         </button>

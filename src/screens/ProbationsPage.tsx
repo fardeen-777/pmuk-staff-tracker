@@ -6,7 +6,7 @@ import { useAction, useApp, useKeep } from '../state';
 import { Icon, Modal, Notice, PageHead, ProgramChip, Stat } from '../components/ui';
 import { RequestDecision, type DecisionMode } from '../components/StaffDialogs';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
-import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { countRequests, DeletedList, deletedCount, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
 import { FormFiles, formStatus, latest } from '../components/ConfirmForms';
 import { isConfirmAdmin, stepIsMine } from '../data/scope';
 import type { Staff, StaffRequest } from '../data/types';
@@ -207,11 +207,12 @@ export function ProbationsPage() {
       )}
 
       {view === 'records' ? (() => {
+        const confDel = (d: { kind: string; ref: string }) => d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === 'CONFIRM');
         const list = (recStatus === 'Done' ? model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Approved').sort((a, z) => (z.decidedAt ?? '').localeCompare(a.decidedAt ?? ''))
           : requestsWith(model.requests, ['CONFIRM'], recStatus)).filter((r) => { const q = f.q.trim().toLowerCase(); return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q); });
         return <>
-          <StatusFilter value={recStatus} onChange={setRecStatus} counts={{ ...countRequests(model.requests, ['CONFIRM']), Done: model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Approved').length }} />
-          <RequestRecords list={list} empty={recStatus === 'Done' ? 'Nobody confirmed through the tracker yet.' : `No ${recStatus.toLowerCase()} confirmations.`} />
+          <StatusFilter value={recStatus} onChange={setRecStatus} counts={{ ...countRequests(model.requests, ['CONFIRM']), Done: model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Approved').length, Deleted: deletedCount(model, confDel) }} />
+          {recStatus === 'Deleted' ? <DeletedList match={confDel} /> : <RequestRecords list={list} empty={recStatus === 'Done' ? 'Nobody confirmed through the tracker yet.' : `No ${recStatus.toLowerCase()} confirmations.`} />}
         </>;
       })() : <>
       <div className="mb-2 text-sm text-muted">{rows.length} {rows.length === 1 ? 'person' : 'people'}</div>

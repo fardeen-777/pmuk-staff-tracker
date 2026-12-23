@@ -169,6 +169,12 @@ create table app.office_comments (
 );
 create index on app.office_comments (office_id);
 create table app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+-- v2.4.24: records hidden by Admin / HO users with the DELETE role (recoverable). kind: REQUEST, TRANSFER, LEAVE, LEAVER (a person on the Resignations / Removed list)
+create table if not exists app.deleted_records (
+  kind text not null check (kind in ('REQUEST', 'TRANSFER', 'LEAVE', 'LEAVER')), ref text not null,
+  deleted_at timestamptz not null default now(), deleted_by text not null, deleted_by_user text, note text not null default '',
+  primary key (kind, ref)
+);
 
 -- Notifications ("bell"). Addressed to one login (user_id) or to whoever holds a role at a place
 -- (role + scope_id: BM → office, AM → area, RM / HR&Admin → region), so they follow the job, not the person.
@@ -204,7 +210,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'files', 'perms', 'office_comments', 'meta'] loop
+  foreach t in array array['regions', 'areas', 'offices', 'staff', 'users', 'transfers', 'leaves', 'requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records', 'meta'] loop
     if t <> 'meta' then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -560,11 +566,18 @@ begin
 end $$;
 
 /** Everything the signed-in person may see, in one call. */
+/** v2.4.24: who may delete (hide) and restore records: Admin, and HO users with the DELETE role. */
+create function app.can_delete_records(a app.actor) returns boolean language sql immutable as $$
+  select a.role = 'Admin' or (a.role = 'HO' and 'DELETE' = any(coalesce(a.ho_roles, '{}'::text[]))) $$;
+create function app.is_deleted(p_kind text, p_ref text) returns boolean language sql stable as $$
+  select exists (select 1 from app.deleted_records d where d.kind = p_kind and d.ref = p_ref) $$;
+
 create function public.api_load(p_token text) returns jsonb
 language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); adm boolean; wide boolean;
+declare a app.actor := app.actor(p_token); adm boolean; wide boolean; del boolean;
 begin
   adm := a.role = 'Admin';
+  del := app.can_delete_records(a);  -- v2.4.24: deleted records reach only those who can restore them
   wide := a.role in ('Admin', 'HO');
   create temp table if not exists _scope_offices (id text primary key) on commit drop;
   create temp table if not exists _scope_staff (id uuid primary key) on commit drop;
@@ -583,13 +596,18 @@ begin
     'scopeOfficeIds', coalesce((select jsonb_agg(id) from _scope_offices), '[]'),
     'staff', coalesce((select jsonb_agg(app.j_staff(s)) from app.staff s join _scope_staff ss on ss.id = s.id), '[]'),
     'transfers', coalesce((select jsonb_agg(app.j_transfer(t) order by t.effective_date desc, t.created_at desc) from app.transfers t
-      where t.staff_ref in (select id from _scope_staff) or (wide or t.from_office_id in (select id from _scope_offices)) or t.to_office_id in (select id from _scope_offices)), '[]'),
+      where (t.staff_ref in (select id from _scope_staff) or (wide or t.from_office_id in (select id from _scope_offices)) or t.to_office_id in (select id from _scope_offices))
+        and (del or not app.is_deleted('TRANSFER', t.id::text))), '[]'),
     'leaves', coalesce((select jsonb_agg(app.j_leave(l) order by l.date_from desc) from app.leaves l
-      where l.staff_ref in (select id from _scope_staff) or wide or l.office_id in (select id from _scope_offices)), '[]'),
+      where (l.staff_ref in (select id from _scope_staff) or wide or l.office_id in (select id from _scope_offices))
+        and (del or not app.is_deleted('LEAVE', l.id::text))), '[]'),
     'requests', coalesce((select jsonb_agg(app.j_request(r) order by r.created_at desc) from app.requests r
-      where wide or r.created_by_user = a.user_id
+      where (wide or r.created_by_user = a.user_id
         or (r.status not in ('Rejected', 'Cancelled') and (r.office_id in (select id from _scope_offices) or r.to_office_id in (select id from _scope_offices)
-          or exists (select 1 from jsonb_array_elements(r.steps) st where app.matches(a, st->>'role', st->>'scope'))))), '[]'),
+          or exists (select 1 from jsonb_array_elements(r.steps) st where app.matches(a, st->>'role', st->>'scope')))))
+        and (del or not app.is_deleted('REQUEST', r.id::text))), '[]'),
+    'deleted', coalesce((select jsonb_agg(jsonb_build_object('kind', d.kind, 'ref', d.ref, 'at', app.iso(d.deleted_at), 'by', d.deleted_by, 'note', d.note)
+        order by d.deleted_at desc) from app.deleted_records d where del or d.kind = 'LEAVER'), '[]'),
     'perms', coalesce((select jsonb_agg(jsonb_build_object('feature', x.feature, 'role', x.role, 'regionId', x.region_id, 'enabled', x.enabled)) from app.perms x), '[]'),
     'comments', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'officeId', c.office_id, 'body', c.body, 'authorUser', c.author_user,
         'author', c.author_label, 'authorRole', c.author_role, 'createdAt', app.iso(c.created_at), 'editedAt', app.iso(c.edited_at)) order by c.created_at desc)
@@ -2148,6 +2166,51 @@ begin
   return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
+-- ---- v2.4.24 delete (hide) / restore records ----------------------------------------------------------------------------
+/** Hide a record from every list (staff stay as they are). REQUEST: not while Waiting or Scheduled. LEAVER: a person who left. */
+create function public.api_record_delete(p_token text, p_kind text, p_ref text, p_note text default '') returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r app.requests; t app.transfers; l app.leaves; s app.staff; o app.offices; what text;
+begin
+  if not app.can_delete_records(a) then perform app.fail('Only HO HRM and users allowed to delete records can do this.'); end if;
+  if p_kind = 'REQUEST' then
+    select * into r from app.requests where id = p_ref::uuid;
+    if r.id is null then perform app.fail('Record not found.'); end if;
+    if r.status in ('Pending', 'Scheduled') then perform app.fail('This is still ' || case when r.status = 'Pending' then 'waiting' else 'scheduled' end || '. Cancel or undo it first.'); end if;
+    select * into s from app.staff where id = r.staff_ref; select * into o from app.offices where id = r.office_id;
+    what := lower(r.kind) || ' record (' || lower(r.status) || ')';
+  elsif p_kind = 'TRANSFER' then
+    select * into t from app.transfers where id = p_ref::uuid;
+    if t.id is null then perform app.fail('Record not found.'); end if;
+    select * into s from app.staff where id = t.staff_ref; select * into o from app.offices where id = t.from_office_id;
+    what := 'transfer record ' || t.from_office_name || ' → ' || t.to_office_name || ' (' || app.fmt_date(t.effective_date) || ')';
+  elsif p_kind = 'LEAVE' then
+    select * into l from app.leaves where id = p_ref::uuid;
+    if l.id is null then perform app.fail('Record not found.'); end if;
+    select * into s from app.staff where id = l.staff_ref; select * into o from app.offices where id = l.office_id;
+    what := 'leave record ' || app.fmt_date(l.date_from) || ' – ' || app.fmt_date(l.date_to);
+  elsif p_kind = 'LEAVER' then
+    select * into s from app.staff where id = p_ref::uuid;
+    if s.id is null or s.status <> 'Removed' then perform app.fail('Only people who have left can be deleted from this list.'); end if;
+    select * into o from app.offices where id = s.office_id;
+    what := 'leaver record (' || coalesce(s.removed_reason, 'removed') || ')';
+  else perform app.fail('Unknown record.'); end if;
+  insert into app.deleted_records (kind, ref, deleted_by, deleted_by_user, note)
+  values (p_kind, p_ref, app.actor_label(a), a.user_id, btrim(coalesce(p_note, ''))) on conflict (kind, ref) do nothing;
+  perform app.log(a, 'EDIT', o, s, '[]', 'Deleted ' || what || coalesce(' · ' || nullif(btrim(p_note), ''), ''));
+end $$;
+
+create function public.api_record_restore(p_token text, p_kind text, p_ref text) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); n int;
+begin
+  if not app.can_delete_records(a) then perform app.fail('Only HO HRM and users allowed to delete records can do this.'); end if;
+  delete from app.deleted_records where kind = p_kind and ref = p_ref;
+  get diagnostics n = row_count;
+  if n = 0 then perform app.fail('This record is not deleted.'); end if;
+  perform app.log(a, 'EDIT', null, null, '[]', 'Restored a deleted ' || lower(p_kind) || ' record.');
+end $$;
+
 -- ---- files (confirmation evaluation forms) ---------------------------------------------------------------------------
 create function app.j_file(f app.files) returns jsonb language sql immutable as $$
   select jsonb_build_object('id', f.id, 'requestId', f.request_id, 'staffRef', f.staff_ref, 'kind', f.kind, 'name', f.name,
@@ -2255,7 +2318,7 @@ declare a app.actor := app.require_admin(p_token); prev app.users; uname text :=
   r text := p_input->>'role'; reg text; ar text; off text; o app.offices; pw text := btrim(coalesce(p_input->>'password', ''));
   act boolean := coalesce((p_input->>'isActive')::boolean, true); uid text;
   hr text[] := coalesce((select array_agg(x order by x) from jsonb_array_elements_text(coalesce(p_input->'hoRoles', '[]')) x
-    where x in ('HIRING', 'TRANSFER', 'RESIGN', 'CONFIRM')), '{}');
+    where x in ('HIRING', 'TRANSFER', 'RESIGN', 'CONFIRM', 'DELETE')), '{}');
 begin
   if uname !~ '^[a-z0-9._-]{3,40}$' then perform app.fail('Username: 3–40 characters, letters, digits, dot, dash or underscore.'); end if;
   if app.norm(p_input->>'fullName') = '' then perform app.fail('Full name is required.'); end if;

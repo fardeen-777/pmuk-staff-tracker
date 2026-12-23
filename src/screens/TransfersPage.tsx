@@ -4,7 +4,8 @@ import { useAction, useApp, useKeep } from '../state';
 import { Icon, PageHead, ProgramChip, Stat } from '../components/ui';
 import { TransferDialog } from '../components/StaffDialogs';
 import { canStartTransfer } from '../data/scope';
-import { countRequests, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { countRequests, DeletedList, DeleteRecordButton, deletedCount, RequestRecords, requestsWith, StatusFilter, type RecStatus } from '../components/Records';
+import { canDeleteRecords } from '../data/types';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { GLOBAL_ORDER } from '../data/designations';
 import { PROGRAMS, type Transfer } from '../data/types';
@@ -47,7 +48,9 @@ export function TransfersPage() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.transfers, f, status]);
-  const counts = { ...countRequests(model.requests, ['TRANSFER']), Done: model.transfers.filter((t) => !t.undoneAt).length, Undone: model.transfers.filter((t) => t.undoneAt).length };
+  const counts = { ...countRequests(model.requests, ['TRANSFER']), Done: model.transfers.filter((t) => !t.undoneAt).length, Undone: model.transfers.filter((t) => t.undoneAt).length,
+    Deleted: deletedCount(model, (d) => d.kind === 'TRANSFER' || (d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === 'TRANSFER'))) };
+  const canDel = canDeleteRecords(model.me);
   const reqRows = status === 'Done' || status === 'Undone' ? [] : requestsWith(model.requests, ['TRANSFER'], status).filter((r) => {
     const q = f.q.trim().toLowerCase();
     return !q || r.staffId.includes(q) || r.name.toLowerCase().includes(q);
@@ -163,23 +166,25 @@ export function TransfersPage() {
       </div>
 
       <StatusFilter value={status} onChange={setStatus} counts={counts} />
-      {status !== 'Done' && status !== 'Undone' ? (
+      {status === 'Deleted' ? <DeletedList match={(d) => d.kind === 'TRANSFER' || (d.kind === 'REQUEST' && !!model.hidden?.requests.some((r) => r.id === d.ref && r.kind === 'TRANSFER'))} />
+      : status !== 'Done' && status !== 'Undone' ? (
         <RequestRecords list={reqRows} empty={`No ${status.toLowerCase()} transfers.`} />
       ) : <>
       <div className="mb-2 text-sm text-muted">{rows.length} transfer{rows.length === 1 ? '' : 's'}</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
           <thead>
-            <tr>{admin && status === 'Done' && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th></tr>
+            <tr>{(admin && status === 'Done' || canDel) && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>From</th><th>To</th><th>Designation</th><th>Order no.</th><th>Entered by</th></tr>
           </thead>
           <tbody>
             {rows.map((t) => (
               <tr key={t.id} className={cls(t.undoneAt && 'opacity-60')}>
-                {admin && status === 'Done' && (
+                {(admin && status === 'Done' || canDel) && (
                   <td className="whitespace-nowrap">
+                    {canDel && <span className="mr-1"><DeleteRecordButton kind="TRANSFER" refId={t.id} what={`transfer record of ${t.name} (${t.fromOfficeName} → ${t.toOfficeName})`} /></span>}
                     {undoing === t.id
                       ? <><button className="btn btn-sm btn-danger" onClick={async () => { if (await act(() => store.undoTransfer(t.id), `Undone. ${t.name} is back at ${t.fromOfficeName}.`)) setUndoing(null); }}>Put back</button> <button className="btn btn-ghost btn-sm" onClick={() => setUndoing(null)}>No</button></>
-                      : <button className="btn btn-sm" onClick={() => setUndoing(t.id)} aria-label={`Undo transfer of ${t.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+                      : admin && status === 'Done' && <button className="btn btn-sm" onClick={() => setUndoing(t.id)} aria-label={`Undo transfer of ${t.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
                   </td>
                 )}
                 <td className="whitespace-nowrap">{fmtDate(t.effectiveDate)}{t.undoneAt && <div><span className="chip bg-sunken text-muted">Undone</span></div>}</td>

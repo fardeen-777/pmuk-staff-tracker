@@ -7,8 +7,7 @@
 
 import type {
   Activity, ActionType, Actor, Area, Change, Designation, Employment, FileRec, HoRole, OfficeComment, PermRow, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region,
-  Resignation, Role, Settings, Staff, StaffRequest, Transfer, User,
-} from './types';
+  Resignation, Role, Settings, Staff, StaffRequest, Transfer, User, DeletedKind, DeletedRec } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
 import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } from './backend';
 import { buildDemoSeed } from './seed';
@@ -319,6 +318,8 @@ export interface Model {
   commentSeen: Record<string, string>; // office id → when I last looked
   traineeTotals: Record<string, number>; // Region name → trainees (country-wide, no names)
   tempResignTotals: Record<string, number>; // v2.4.6: Region name → temporarily resigned
+  deleted?: DeletedRec[]; // v2.4.24: deleted records (all for those who may restore; others: LEAVER only)
+  hidden?: { requests: StaffRequest[]; transfers: Transfer[]; leaves: Leave[] }; // the deleted items themselves (deleters only)
   designations: Designation[];
   settings: Settings;
   unread: number;
@@ -939,6 +940,8 @@ export interface RejoinInput { staffRef: string; toOfficeId: string; designation
 export interface PostingInput { staffRef: string; toOfficeId: string; designation: string; program: string; effectiveDate: string; note: string }
 export interface ExtendInput { staffRef: string; months: number; reason: string }
 export async function rejoinStaff(_i: RejoinInput): Promise<ActResult> { throw new Error(DB_ONLY_MSG); }
+export async function deleteRecord(_k: DeletedKind, _r: string, _n: string): Promise<void> { void _k; void _r; void _n; throw new Error(DB_ONLY_MSG); }
+export async function restoreRecord(_k: DeletedKind, _r: string): Promise<void> { void _k; void _r; throw new Error(DB_ONLY_MSG); }
 export async function postTrainee(_i: PostingInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
 export async function extendTraining(_i: ExtendInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
 

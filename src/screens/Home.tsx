@@ -133,7 +133,7 @@ function ManagerHome() {
 }
 
 /** "By designation" row (v2.4.2, Recovery split out in v2.4.6): each box shows PMF and PME; the last box shows
- *  ABM (Accounts) and Office Assistants. */
+ *  ABM (Accounts) and Office Assistants follow in their own boxes (v2.4.24). */
 function DesignationBoxes({ t, onOpen }: { t: Counts; onOpen: () => void }) {
   const n = (x: number) => x.toLocaleString('en-US');
   const box = 'panel flex min-w-0 flex-col items-start px-2.5 py-2 text-left hover:border-brand sm:px-3 sm:py-2.5';
@@ -141,7 +141,7 @@ function DesignationBoxes({ t, onOpen }: { t: Counts; onOpen: () => void }) {
   return (
     <section className="mb-5" aria-labelledby="bydes-h">
       <h2 id="bydes-h" className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted">By designation</h2>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
         {(['CM', 'BM', 'AM', 'RM', 'REC'] as const).map((g) => (
           <button key={g} className={box} onClick={onOpen}
             title={g === 'CM' ? 'Community Managers and ABM (Loan)' : g === 'REC' ? 'Every designation with "Recovery" in its name' : GRP_NAME[g]}>
@@ -150,10 +150,16 @@ function DesignationBoxes({ t, onOpen }: { t: Counts; onOpen: () => void }) {
             <div className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold text-pmf">PMF</span> {n(t.pmfBy[g])}</span><span className="num"><span className="font-semibold text-pme">PME</span> {n(t.pmeBy[g])}</span></div>
           </button>
         ))}
-        <button className={box} onClick={onOpen} title="Assistant Branch Manager (Accounts) and Office Assistants">
-          <div className={label}>Accounts &amp; OA</div>
-          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.acc + t.oa)}</div>
-          <div className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold">Accounts</span> {n(t.acc)}</span><span className="num"><span className="font-semibold">OA</span> {n(t.oa)}</span></div>
+        {/* v2.4.24: Accounts and OA in their own boxes */}
+        <button className={box} onClick={onOpen} title="Assistant Branch Manager (Accounts), incl. ABM (Acc) Inc. CM-1">
+          <div className={label}>Accounts</div>
+          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.acc)}</div>
+          <div className="mt-0.5 text-sm text-muted">ABM (Accounts)</div>
+        </button>
+        <button className={box} onClick={onOpen} title="Office Assistants at every level">
+          <div className={label}>OA</div>
+          <div className="num mt-1 font-display text-2xl font-semibold">{n(t.oa)}</div>
+          <div className="mt-0.5 text-sm text-muted">Office Assistant</div>
         </button>
       </div>
     </section>
