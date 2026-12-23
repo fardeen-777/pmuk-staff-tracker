@@ -10,7 +10,7 @@ import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util
 import type { Activity, Office } from '../data/types';
 import { OfficePage } from './OfficePage';
 import { S } from '../strings';
-import { HO_ROLE_LABEL, ROLE_LABEL } from '../data/types';
+import { hoRolesLabel, ROLE_LABEL } from '../data/types';
 
 export function Home() {
   const { model } = useApp();
@@ -192,7 +192,7 @@ function AdminHome() {
   return (
     <>
       {!admin && <WaitingBanner />}
-      <PageHead eyebrow={admin ? 'HO HRM · Admin' : model.me.hoRoles?.length ? model.me.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(' · ') : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`}
+      <PageHead eyebrow={admin ? 'HO HRM · Admin' : model.me.hoRoles?.length ? hoRolesLabel(model.me.hoRoles) : 'HO User'} title="Field staff at a glance" sub={`${model.regions.length} Regions · ${offices.length} offices · counted from the live rosters`}
         actions={<button className="btn" onClick={() => setRoster(true)}><Icon name="download" className="h-4 w-4" />Download roster</button>} />
       {roster && <RosterDialog onClose={() => setRoster(false)} />}
       <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">

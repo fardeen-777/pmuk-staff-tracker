@@ -6,7 +6,7 @@ import { Field, Icon, Modal, PalettePicker, ThemeToggle } from '../components/ui
 import { ActivityItem } from '../components/ActivityItem';
 import { Mark } from './Login';
 import { cls, fmtDateTime } from '../lib/util';
-import { HO_ROLE_LABEL, ROLE_LABEL, type Activity } from '../data/types';
+import { hoRolesLabel, ROLE_LABEL, type Activity } from '../data/types';
 import { canSeeProbations } from '../data/scope';
 import { ProbationsPage } from './ProbationsPage';
 import { InactivePage } from './InactivePage';
@@ -42,7 +42,7 @@ export function Shell() {
             : 'All Regions';
   const manager = me.role === 'Admin' || me.role === 'HO' || me.role === 'RM' || me.role === 'AM' || me.role === 'HRA';
   const waiting = waitingForMe(me, model.requests).length;
-  const roleLabel = me.role === 'HO' && me.hoRoles?.length ? me.hoRoles.map((r) => HO_ROLE_LABEL[r]).join(' · ') : ROLE_LABEL[me.role];
+  const roleLabel = me.role === 'HO' && me.hoRoles?.length ? hoRolesLabel(me.hoRoles) : ROLE_LABEL[me.role];
   const dueProbations = canSeeProbations(me) ? model.requests.filter((r) => r.kind === 'CONFIRM' && r.status === 'Pending').length : 0;
 
   // live notification toast for the Admin

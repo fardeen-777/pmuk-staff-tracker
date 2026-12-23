@@ -24,6 +24,9 @@ export type ActionType =
 /** HO admin categories (v2.3), ticked per HO User in Admin → Users. */
 export type HoRole = 'HIRING' | 'TRANSFER' | 'RESIGN' | 'CONFIRM';
 export const HO_ROLE_LABEL: Record<HoRole, string> = { HIRING: 'Hiring admin', TRANSFER: 'Transfer admin', RESIGN: 'Resign admin', CONFIRM: 'Confirmation admin' };
+/** v2.4.19: an HO user with all four admin roles is a "General HO user". */
+export const isGeneralHo = (r?: HoRole[] | null) => (Object.keys(HO_ROLE_LABEL) as HoRole[]).every((k) => (r ?? []).includes(k));
+export const hoRolesLabel = (r?: HoRole[] | null, sep = ' · ') => isGeneralHo(r) ? 'General HO user' : (r ?? []).map((x) => HO_ROLE_LABEL[x]).join(sep);
 export type Employment = 'Permanent' | 'Probation' | 'Trainee' | 'Contractual';
 
 export interface Region { id: string; name: string; division?: string }

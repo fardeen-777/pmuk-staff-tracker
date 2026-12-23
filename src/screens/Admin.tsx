@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, type AdminTab } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, Tabs } from '../components/ui';
-import { HO_ROLE_LABEL, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
+import { HO_ROLE_LABEL, hoRolesLabel, isGeneralHo, ROLE_LABEL, type Designation, type DesignationLevel, type HoRole, type Office, type Role, type User } from '../data/types';
 import { OfficeSelect } from '../components/StaffDialogs';
 import { guessAbbr, isTrainee, needsProgram, NEEDS_PROGRAM } from '../data/designations';
 import { roleForStaff } from '../data/scope';
@@ -112,7 +112,7 @@ function UsersTab() {
                   <td className="min-w-[11rem]">{r.staff ? <>{r.staff.designation}<div className="text-xs text-muted">{r.office ? model.label(r.office) : ''}</div></> : <span className="text-muted">HO login</span>}</td>
                   <td className="whitespace-nowrap">
                     <span className="font-semibold">{r.role ? ROLE_LABEL[r.role] : '—'}</span>
-                    {!!u.hoRoles?.length && <div className="text-xs text-brand">{u.hoRoles.map((x) => HO_ROLE_LABEL[x]).join(', ')}</div>}
+                    {!!u.hoRoles?.length && <div className="text-xs text-brand">{hoRolesLabel(u.hoRoles, ', ')}</div>}
                     {r.staff && u.role && <div className="text-xs text-warn">set by Admin</div>}
                   </td>
                   <td className="min-w-[8rem]">{r.scope}</td>
@@ -200,6 +200,11 @@ function UserForm({ user, onClose }: { user: User | null; onClose: () => void })
         {v.role === 'HO' && (
           <fieldset className="rounded-md border border-line p-3">
             <legend className="px-1 text-sm font-medium">Admin roles</legend>
+            <label className="mb-2 flex items-start gap-2 rounded-md bg-brand-soft p-2 text-sm">
+              <input type="checkbox" className="mt-0.5 h-4 w-4" checked={isGeneralHo(v.hoRoles)}
+                onChange={(e) => set({ hoRoles: e.target.checked ? (Object.keys(HO_ROLE_LABEL) as HoRole[]) : [] })} />
+              <span><span className="font-medium">General HO user</span><span className="block text-xs text-muted">All four below: hiring, resignations, transfers and confirmations.</span></span>
+            </label>
             <div className="grid gap-2 sm:grid-cols-2">
               {(Object.keys(HO_ROLE_LABEL) as HoRole[]).map((k) => (
                 <label key={k} className="flex items-start gap-2 text-sm">
