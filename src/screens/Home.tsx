@@ -9,6 +9,8 @@ import { isOverdue, KIND_LABEL, OVERDUE_DAYS, waitingForMe } from '../lib/reques
 import { cls, daysSince, firstOfMonthYmd, fmtDate, lastTouch } from '../lib/util';
 import type { Activity, Office } from '../data/types';
 import { OfficePage } from './OfficePage';
+import { PeopleListModal } from '../components/PeopleList';
+import type { Staff } from '../data/types';
 import { S } from '../strings';
 import { hoRolesLabel, ROLE_LABEL } from '../data/types';
 
@@ -345,12 +347,13 @@ function SamityBox() {
   const data = useMemo(() => {
     const live = new Set(activeOffices(model).map((o) => o.id));
     const rows = new Map<string, { pmf: number; pme: number; none: number }>();
+    const noProg: Staff[] = []; // v2.4.25: samity-assigned staff with no PME / PMF — listed when the number is clicked
     let notAssigned = 0, notSet = 0;
     for (const s of model.staff) {
       if (s.status !== 'Active' || !live.has(s.officeId) || s.designation === 'Trainee' || s.employment === 'Trainee') continue;
       if (s.samity !== 'Yes') { if (s.samity === 'No') notAssigned++; else notSet++; continue; }
       const r = rows.get(s.designation || 'No designation') ?? { pmf: 0, pme: 0, none: 0 };
-      if (s.program === 'PME') r.pme++; else if (s.program === 'PMF' || s.program === 'UNITED') r.pmf++; else r.none++;
+      if (s.program === 'PME') r.pme++; else if (s.program === 'PMF' || s.program === 'UNITED') r.pmf++; else { r.none++; noProg.push(s); }
       rows.set(s.designation || 'No designation', r);
     }
     const list = [...rows.entries()].map(([d, r]) => ({ d, ...r, total: r.pmf + r.pme + r.none, rec: /recovery/i.test(d) }))
@@ -359,12 +362,14 @@ function SamityBox() {
     const part = (rec: boolean) => list.filter((r) => r.rec === rec).reduce((a, r) => ({ pmf: a.pmf + r.pmf, pme: a.pme + r.pme, total: a.total + r.total }), { pmf: 0, pme: 0, total: 0 });
     const cmLoan = (d: string) => !/recovery/i.test(d) && /^(Community Manager|Assistant Branch Manager \(Loan\))/.test(d);
     const cm = list.filter((r) => cmLoan(r.d)).reduce((a, r) => ({ pmf: a.pmf + r.pmf, pme: a.pme + r.pme, total: a.total + r.total }), { pmf: 0, pme: 0, total: 0 });
-    return { list, tot, all: tot.pmf + tot.pme + tot.none, cm, rec: part(true), notAssigned, notSet };
+    return { list, tot, all: tot.pmf + tot.pme + tot.none, cm, rec: part(true), notAssigned, notSet, noProg };
   }, [model]);
   const split = (x: { pmf: number; pme: number }) => (
     <span className="mt-0.5 flex gap-3 text-sm"><span className="num"><span className="font-semibold text-pmf">PMF</span> {n(x.pmf)}</span><span className="num"><span className="font-semibold text-pme">PME</span> {n(x.pme)}</span></span>
   );
   const none = data.tot.none > 0;
+  const [showNoProg, setShowNoProg] = useState<string | null>(null); // designation, or '' for all
+  const noProgList = showNoProg === null ? [] : data.noProg.filter((s) => !showNoProg || (s.designation || 'No designation') === showNoProg);
   return (
     <section className="mb-5" aria-labelledby="samity-h">
       <h2 id="samity-h" className="mb-1.5 text-xs font-medium uppercase tracking-wide text-muted">Samity assigned</h2>
@@ -392,18 +397,22 @@ function SamityBox() {
               <thead><tr><th>Designation</th><th className="text-right">PMF</th><th className="text-right">PME</th>{none && <th className="text-right">No program</th>}<th className="text-right">Total</th></tr></thead>
               <tbody>
                 {data.list.map((r) => (
-                  <tr key={r.d}><td>{r.d}</td><td className="num text-right">{n(r.pmf)}</td><td className="num text-right">{n(r.pme)}</td>{none && <td className="num text-right">{n(r.none)}</td>}<td className="num text-right font-semibold">{n(r.total)}</td></tr>
+                  <tr key={r.d}><td>{r.d}</td><td className="num text-right">{n(r.pmf)}</td><td className="num text-right">{n(r.pme)}</td>{none && <td className="text-right"><NumLink n={r.none} tone="text-warn" onClick={() => setShowNoProg(r.d)} /></td>}<td className="num text-right font-semibold">{n(r.total)}</td></tr>
                 ))}
                 {!data.list.length && <tr><td colSpan={5} className="py-6 text-center text-muted">Nobody is tagged as samity assigned yet.</td></tr>}
               </tbody>
               {data.list.length > 0 && (
-                <tfoot><tr className="font-semibold"><td>Total</td><td className="num text-right">{n(data.tot.pmf)}</td><td className="num text-right">{n(data.tot.pme)}</td>{none && <td className="num text-right">{n(data.tot.none)}</td>}<td className="num text-right">{n(data.all)}</td></tr></tfoot>
+                <tfoot><tr className="font-semibold"><td>Total</td><td className="num text-right">{n(data.tot.pmf)}</td><td className="num text-right">{n(data.tot.pme)}</td>{none && <td className="text-right"><NumLink n={data.tot.none} tone="text-warn" onClick={() => setShowNoProg('')} /></td>}<td className="num text-right">{n(data.all)}</td></tr></tfoot>
               )}
             </table>
           </div>
-          <p className="mt-2 text-xs text-muted">Not assigned: {n(data.notAssigned)} · Not set: {n(data.notSet)} · Trainees are not counted.</p>
+          <p className="mt-2 text-xs text-muted">Not assigned: {n(data.notAssigned)} · Not set: {n(data.notSet)} · Trainees are not counted.{none && ' Click a “No program” number to see who; set their program with Edit on their office page.'}</p>
         </div>
       </div>
+      {showNoProg !== null && (
+        <PeopleListModal title={`Samity assigned, no program${showNoProg ? ` — ${showNoProg}` : ''}`} sub="PME / PMF not set" people={noProgList}
+          file="Samity_No_Program" onClose={() => setShowNoProg(null)} />
+      )}
     </section>
   );
 }
