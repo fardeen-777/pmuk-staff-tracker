@@ -7,6 +7,7 @@ import type { Model } from '../data/store.local';
 import type { Leave, Office, StaffRequest } from '../data/types';
 import { isTrainee } from '../data/designations';
 import { saveFile } from './excel';
+import { baseBranchName } from './util';
 
 const LAST_TEMPLATE_ROW = 6149; // the template's dropdowns, colours and Summary ranges stop here
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -87,7 +88,7 @@ export function rosterRows(model: Model, day: string): RosterRow[] {
       row: {
         staffId: s.staffId, traineeId: s.traineeId, prevStaffId: s.prevStaffId, name: s.name, designation: s.designation, program: s.program,
         gender: s.gender, unitType: o.type, division: region?.division, region: region?.name, area: area?.name,
-        branch: o.type === 'Branch' ? o.name : '', branchCode: o.type === 'Branch' ? o.code : '', district: s.district, joinedOn: s.joinedOn,
+        branch: o.type === 'Branch' ? baseBranchName(o.name) : '', branchCode: o.type === 'Branch' ? o.code : '', district: s.district, joinedOn: s.joinedOn,
         employment,
         trainingStart: trainee ? s.trainingStart || s.joinedOn : '', trainingEnd: trainee ? s.trainingEnd || s.probationEnd : '',
         provisionalStart: employment === 'Provisional' ? s.joinedOn : '', permanentOn: employment === 'Permanent' ? s.confirmedOn : '',

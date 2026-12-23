@@ -149,3 +149,7 @@ export function pct(n: number, d: number): string {
   if (!d) return '0%';
   return `${Math.round((n / d) * 100)}%`;
 }
+
+/** v2.4.23: a branch whose PME part sits in another Area is a second office named "<Branch> (PME)" with the same branch code. */
+export const isPmePart = (name: string) => /\(PME\)/i.test(name);
+export const baseBranchName = (name: string) => name.replace(/\s*\(PME\)/i, '');

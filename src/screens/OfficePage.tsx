@@ -8,7 +8,7 @@ import { isTrainee, needsProgram } from '../data/designations';
 import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer, isOnHold } from '../data/types';
 import { OfficeComments, RemarksDialog } from '../components/OfficeExtras';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
-import { cls, fmtDate, fmtDateTime, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
+import { cls, fmtDate, fmtDateTime, isPmePart, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
 import { activeLeaveMap, leaveStatus, leaveText, recentTransferIn, remarksWithLeave } from '../lib/leave';
 import { canCancel, isOverdue, myWaitingStep, openRequestMap, pendingByStaff, probationRemark, progress, requestRemark } from '../lib/requests';
 import { OfficeConfirmations } from '../components/ConfirmForms';
@@ -228,6 +228,8 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
     );
   };
 
+  // v2.4.23: the other part of a branch split by program across two Areas (same branch code)
+  const partners = office.type === 'Branch' && office.code ? [...model.allOfficeById.values()].filter((o) => o.type === 'Branch' && o.isActive && o.id !== office.id && o.code === office.code && (isPmePart(o.name) || isPmePart(office.name))) : [];
   return (
     <>
       {/* v2.4.18: "Mark branch / area / region office as reviewed" */}
@@ -245,6 +247,11 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
                 {office.email && <span>Email: <span className="select-all text-ink">{office.email}</span></span>}
               </span>
             )}
+            {partners.map((p) => (
+              <span key={p.id} className="w-full">
+                {isPmePart(office.name) ? 'PMF part of this branch' : 'PME part of this branch'}: <OfficeLink id={p.id} /> ({model.areaById.get(p.areaId ?? '')?.name ?? '—'})
+              </span>
+            ))}
           </span>
         }
         actions={
@@ -568,6 +575,8 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
   const level = OFFICE_LEVEL[office.type];
   const options = model.designations.filter((d) => d.level === level && !d.retired).sort((a, z) => a.order - z.order).map((d) => d.name);
   if (staff?.designation && !options.includes(staff.designation)) options.push(staff.designation);
+  // v2.4.23: the other part of a branch split by program (same code; one is "<Branch> (PME)")
+  const pmeSplit = office.type === 'Branch' && office.code ? [...model.allOfficeById.values()].find((o) => o.type === 'Branch' && o.isActive && o.id !== office.id && o.code === office.code && (isPmePart(o.name) || isPmePart(office.name))) : undefined;
   const [v, setV] = useState({
     staffId: staff?.staffId ?? '',
     name: staff?.name ?? '',
@@ -691,6 +700,11 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
         </div>
         <p className="-mt-1 text-xs text-muted">{trainee ? 'Trainees are never counted in total staff. HO HRM picks the designation at confirmation.'
           : 'Pick the program here (UNITED counts with PMF); never write (PME) or (PMF) inside the designation.'}</p>
+        {pmeSplit && (v.program === 'PME') !== isPmePart(office.name) && v.program !== '' && (
+          <Notice kind="warn">{isPmePart(office.name)
+            ? <>This is the PME part of the branch ({model.areaById.get(office.areaId ?? '')?.name}). {v.program} staff belong to <span className="font-semibold">{pmeSplit.name}</span> ({model.areaById.get(pmeSplit.areaId ?? '')?.name}).</>
+            : <>PME staff of this branch belong to <span className="font-semibold">{pmeSplit.name}</span> ({model.areaById.get(pmeSplit.areaId ?? '')?.name}), not here.</>}</Notice>
+        )}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Gender" htmlFor="f-gender">
             <select id="f-gender" className="input" value={v.gender} onChange={set('gender')}>
