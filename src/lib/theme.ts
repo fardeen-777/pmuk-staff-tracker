@@ -27,11 +27,12 @@ export function setTheme(t: Theme) {
   try { localStorage.setItem(KEY, t); } catch { /* private window: works for this visit only */ }
 }
 
-// Colour palettes (v2.3.1), on <html data-palette="…">; Paddy green is the default (no attribute).
-export type Palette = 'paddy' | 'neel' | 'slate' | 'contrast';
+// Colour palettes (v2.3.1), on <html data-palette="…">; Padakhep purple is the default since v2.4.20 (no attribute).
+export type Palette = 'padakhep' | 'paddy' | 'neel' | 'slate' | 'contrast';
 const PKEY = 'pmuk.palette';
 export const PALETTES: { id: Palette; name: string; hint: string; swatch: [string, string] }[] = [
-  { id: 'paddy', name: 'Paddy green', hint: 'The PMUK default', swatch: ['#16654E', '#F5F7F3'] },
+  { id: 'padakhep', name: 'Padakhep purple', hint: 'The PMUK default, from the Padakhep logo', swatch: ['#64469A', '#F7F5FA'] },
+  { id: 'paddy', name: 'Paddy green', hint: 'The old site colour', swatch: ['#16654E', '#F5F7F3'] },
   { id: 'neel', name: 'Neel indigo', hint: 'Deep indigo, after Bengal’s old dye', swatch: ['#373087', '#F4F5FA'] },
   { id: 'slate', name: 'Slate', hint: 'Quiet grey-blue for long days of tables', swatch: ['#26466C', '#F3F4F6'] },
   { id: 'contrast', name: 'High contrast', hint: 'Easiest to read on bright or older screens', swatch: ['#000000', '#FFFFFF'] },
@@ -39,22 +40,22 @@ export const PALETTES: { id: Palette; name: string; hint: string; swatch: [strin
 function savedPalette(): Palette {
   try {
     const v = localStorage.getItem(PKEY) as Palette | null;
-    return v && PALETTES.some((p) => p.id === v) ? v : 'paddy';
+    return v && PALETTES.some((p) => p.id === v) ? v : 'padakhep';
   } catch {
-    return 'paddy';
+    return 'padakhep';
   }
 }
 export const currentPalette = (): Palette => (document.documentElement.dataset.palette as Palette | undefined) ?? savedPalette();
 export function applySavedPalette() {
   const p = savedPalette();
-  if (p !== 'paddy') document.documentElement.dataset.palette = p;
+  if (p !== 'padakhep') document.documentElement.dataset.palette = p;
 }
 export function setPalette(p: Palette) {
   try { localStorage.setItem(PKEY, p); } catch { /* private window: works for this visit only */ }
   // choosing a colour means the Standard style
   try { localStorage.setItem('pmuk.style', 'standard'); } catch { /* private window */ }
   delete document.documentElement.dataset.style;
-  if (p === 'paddy') delete document.documentElement.dataset.palette;
+  if (p === 'padakhep') delete document.documentElement.dataset.palette;
   else document.documentElement.dataset.palette = p;
 }
 
@@ -79,7 +80,7 @@ export const currentStyle = (): Style => (document.documentElement.dataset.style
 function paint(st: Style, pal: Palette) {
   const d = document.documentElement.dataset;
   if (st === 'standard') delete d.style; else d.style = st;
-  if (st !== 'standard' || pal === 'paddy') delete d.palette; else d.palette = pal;
+  if (st !== 'standard' || pal === 'padakhep') delete d.palette; else d.palette = pal;
 }
 export function applySavedStyle() { paint(savedStyle(), savedPalette()); }
 export function setStyle(st: Style) {

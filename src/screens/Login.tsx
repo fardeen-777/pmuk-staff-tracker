@@ -1,6 +1,9 @@
+import markUrl from '../assets/padakhep-mark.png';
+import logoUrl from '../assets/padakhep-logo.png';
 import { useEffect, useState } from 'react';
 import * as store from '../data/store';
 import { S } from '../strings';
+import { cls } from '../lib/util';
 import { Notice, PalettePicker, ThemeToggle } from '../components/ui';
 
 type Demo = { role: string; username: string; password: string; who: string };
@@ -37,12 +40,10 @@ export function Login({ onLoggedIn, message }: { onLoggedIn: () => Promise<void>
       </div>
       <div className="gutter mx-auto grid min-h-screen max-w-5xl items-center gap-8 py-8 md:grid-cols-[1.1fr_1fr]">
         <section className="min-w-0">
-          <div className="mb-6 flex items-center gap-3">
-            <Mark />
-            <div>
-              <div className="font-display text-xl font-semibold leading-none">{S.appName}</div>
-              <div className="mt-1 text-xs text-muted">{S.orgName}</div>
-            </div>
+          <div className="mb-6">
+            <Logo className="w-56 max-w-full" />
+            <div className="mt-3 font-display text-xl font-semibold leading-none">{S.appName}</div>
+            <div className="mt-1 text-xs text-muted">{S.orgName}</div>
           </div>
           <h1 className="font-display text-3xl font-semibold leading-tight md:text-4xl">One roster for every Region, Area Office and Branch.</h1>
           <p className="mt-3 max-w-md text-muted">{S.loginIntro} Branch Managers keep their own roster; Area and Regional Managers see their offices; HO HRM sees every change as it happens.</p>
@@ -111,15 +112,12 @@ export function Login({ onLoggedIn, message }: { onLoggedIn: () => Promise<void>
   );
 }
 
+/** v2.4.20: the Padakhep mark (the striped "P" from the logo). */
 export function Mark({ small }: { small?: boolean }) {
-  // Monogram: three stacked bars (Region → Area → Branch)
-  const s = small ? 28 : 40;
-  return (
-    <svg width={s} height={s} viewBox="0 0 40 40" aria-hidden="true">
-      <rect width="40" height="40" rx="8" fill="rgb(var(--brand))" />
-      <rect x="9" y="10" width="22" height="4" rx="1.5" fill="rgb(var(--brand-ink))" />
-      <rect x="9" y="18" width="16" height="4" rx="1.5" fill="rgb(var(--brand-ink))" opacity=".8" />
-      <rect x="9" y="26" width="10" height="4" rx="1.5" fill="rgb(var(--brand-ink))" opacity=".6" />
-    </svg>
-  );
+  const s = small ? 30 : 44;
+  return <img src={markUrl} width={s} height={s} alt="" aria-hidden="true" className="pk-logo shrink-0 p-0.5" />;
+}
+/** v2.4.20: the full Padakhep logo (mark + Bangla wordmark), on a white tile so it reads in dark mode too. */
+export function Logo({ className }: { className?: string }) {
+  return <img src={logoUrl} alt="Padakhep Manabik Unnayan Kendra" className={cls('pk-logo h-auto px-2 py-1', className)} />;
 }

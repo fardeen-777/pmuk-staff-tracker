@@ -1,31 +1,32 @@
-/* PMUK Staff Tracker — ledger-office look: bottle-green brand on green-biased neutrals, IBM Plex type.
+/* PMUK Staff Tracker — Padakhep purple brand (v2.4.20, from the logo) on purple-biased neutrals, IBM Plex type.
+   The logo's stripe colours (yellow → orange → red) appear only as the thin band under the top bar.
    Layout: sticky top bar, content column max 1200px, tables scroll inside their own box. */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --bg: 245 247 243; --surface: 255 255 255; --sunken: 237 241 235; --line: 219 225 216;
-  --ink: 23 32 27; --muted: 92 106 98;
-  --brand: 22 101 78; --brand-ink: 255 255 255; --brand-soft: 221 238 229;
+  --bg: 247 245 250; --surface: 255 255 255; --sunken: 239 236 245; --line: 223 218 233;
+  --ink: 28 22 40; --muted: 100 92 118;
+  --brand: 100 70 154; --brand-ink: 255 255 255; --brand-soft: 236 230 246;
   --pme: 59 79 178; --pmf: 166 94 14; --common: 94 110 103;
   --danger: 186 38 38; --danger-soft: 252 232 229; --warn: 150 98 0; --warn-soft: 252 242 211; --ok: 28 124 76;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
-    --ink: 229 236 231; --muted: 148 161 153;
-    --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
+    --bg: 19 16 25; --surface: 28 24 36; --sunken: 23 20 30; --line: 50 44 63;
+    --ink: 236 232 244; --muted: 160 152 177;
+    --brand: 184 162 232; --brand-ink: 26 15 46; --brand-soft: 45 35 68;
     --pme: 142 158 242; --pmf: 228 160 82; --common: 150 166 158;
     --danger: 240 112 102; --danger-soft: 60 27 25; --warn: 232 184 82; --warn-soft: 56 45 17; --ok: 98 200 140;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
-  --ink: 229 236 231; --muted: 148 161 153;
-  --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
+  --bg: 19 16 25; --surface: 28 24 36; --sunken: 23 20 30; --line: 50 44 63;
+  --ink: 236 232 244; --muted: 160 152 177;
+  --brand: 184 162 232; --brand-ink: 26 15 46; --brand-soft: 45 35 68;
   --pme: 142 158 242; --pmf: 228 160 82; --common: 150 166 158;
   --danger: 240 112 102; --danger-soft: 60 27 25; --warn: 232 184 82; --warn-soft: 56 45 17; --ok: 98 200 140;
   color-scheme: dark;
@@ -33,6 +34,10 @@
 
 /* Colour palettes (v2.3.1): <html data-palette="…">, picked per person, kept in this browser. Paddy green (above) is the default.
    Each palette swaps the neutrals and the brand colour, light and dark. PME / PMF / status colours keep their meaning everywhere. */
+:root[data-palette="paddy"] {
+  --bg: 245 247 243; --surface: 255 255 255; --sunken: 237 241 235; --line: 219 225 216;
+  --ink: 23 32 27; --muted: 92 106 98; --brand: 22 101 78; --brand-ink: 255 255 255; --brand-soft: 221 238 229;
+}
 :root[data-palette="neel"] {
   --bg: 244 245 250; --surface: 255 255 255; --sunken: 235 237 246; --line: 216 219 232;
   --ink: 24 26 46; --muted: 94 98 122; --brand: 55 48 135; --brand-ink: 255 255 255; --brand-soft: 228 226 245;
@@ -48,6 +53,10 @@
   --danger: 168 0 0; --danger-soft: 255 226 222; --warn: 104 66 0; --warn-soft: 255 238 196; --ok: 0 96 48;
 }
 @media (prefers-color-scheme: dark) {
+  :root[data-palette="paddy"]:not([data-theme="light"]) {
+    --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
+    --ink: 229 236 231; --muted: 148 161 153; --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
+  }
   :root[data-palette="neel"]:not([data-theme="light"]) {
     --bg: 17 17 28; --surface: 25 25 40; --sunken: 21 21 34; --line: 46 46 68;
     --ink: 230 230 242; --muted: 150 150 174; --brand: 164 156 242; --brand-ink: 18 14 48; --brand-soft: 38 34 74;
@@ -62,6 +71,10 @@
     --pme: 176 190 255; --pmf: 255 192 112; --common: 220 220 220;
     --danger: 255 144 134; --danger-soft: 70 14 10; --warn: 255 216 112; --warn-soft: 60 44 0; --ok: 132 236 172;
   }
+}
+:root[data-palette="paddy"][data-theme="dark"] {
+  --bg: 16 20 18; --surface: 24 30 27; --sunken: 20 25 23; --line: 44 54 49;
+  --ink: 229 236 231; --muted: 148 161 153; --brand: 86 186 148; --brand-ink: 9 26 19; --brand-soft: 27 51 42;
 }
 :root[data-palette="neel"][data-theme="dark"] {
   --bg: 17 17 28; --surface: 25 25 40; --sunken: 21 21 34; --line: 46 46 68;
@@ -192,3 +205,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
   .link { @apply text-brand underline-offset-2 hover:underline; }
   .chip { @apply inline-flex items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide; }
 }
+
+/* v2.4.20: Padakhep stripe band under the top bar (logo colours) */
+.pk-band { height: 3px; background: linear-gradient(90deg, #F9DE0B 0%, #EFA52C 30%, #D61E42 62%, #A8224A 80%, rgb(var(--brand)) 100%); }
+/* the logo has black text: on dark screens it sits on a white tile */
+.pk-logo { background: #fff; border-radius: 8px; }

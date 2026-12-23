@@ -74,6 +74,7 @@ export function Shell() {
   return (
     <div className="flex min-h-screen flex-col">
       <header className="topbar sticky z-40 border-b border-line bg-surface">
+        <div className="pk-band" aria-hidden="true" />
         <div className="gutter mx-auto flex h-14 max-w-[1440px] items-center gap-3">
           <button className="btn btn-ghost btn-sm xl:hidden" onClick={() => setMenu((m) => !m)} aria-label="Menu" aria-expanded={menu}>
             <Icon name={menu ? 'x' : 'menu'} />
