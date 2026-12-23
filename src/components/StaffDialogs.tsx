@@ -434,7 +434,7 @@ export function RejoinDialog({ staff, onClose }: { staff: Staff; onClose: () => 
 
 // ------------------------------------------------------------------ requests: approve / reject / cancel / undo
 export type DecisionMode = 'approve' | 'reject' | 'cancel' | 'undo';
-export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: DecisionMode; onClose: () => void }) {
+export function RequestDecision({ r, mode, onClose, undoLabel }: { r: StaffRequest; mode: DecisionMode; onClose: () => void; undoLabel?: string }) {
   const act = useAction();
   const { model } = useApp();
   const admin = model.me.role === 'Admin';
@@ -452,7 +452,7 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
   const nextErr = trainee && (!next.designation ? 'Choose the new designation.' : nextNeedsProgram && !next.program ? 'Choose PME or PMF.' : '');
   const noForm = r.kind === 'CONFIRM' && mode === 'approve' && !model.files.some((f) => f.requestId === r.id && f.kind === 'FILLED');
   const finishes = admin || r.kind === 'LEAVE'; // HO HRM's approval (or HR&Admin's on leave) carries it out
-  const title = { approve: admin ? 'Validate' : 'Approve', reject: r.kind === 'CONFIRM' ? 'Do not confirm' : 'Reject', cancel: 'Cancel request', undo: 'Undo' }[mode];
+  const title = { approve: admin ? 'Validate' : 'Approve', reject: r.kind === 'CONFIRM' ? 'Do not confirm' : 'Reject', cancel: 'Cancel request', undo: undoLabel ?? 'Undo' }[mode];
   const what = r.kind === 'CONFIRM' ? 'confirmation' : KIND_LABEL[r.kind].toLowerCase();
   const go = async () => {
     setBusy(true);
@@ -464,7 +464,7 @@ export function RequestDecision({ r, mode, onClose }: { r: StaffRequest; mode: D
         : store.undoRequest(r.id),
       mode === 'approve' ? (finishes ? `Done: ${what} of ${r.name}.` : 'Your approval is recorded.')
         : mode === 'reject' ? (r.kind === 'CONFIRM' ? `${r.name} stays on probation.` : admin ? 'Rejected.' : 'Rejected. HO HRM makes the final call.')
-        : mode === 'cancel' ? 'Request cancelled.' : `Undone: ${what} of ${r.name}.`,
+        : mode === 'cancel' ? 'Request cancelled.' : undoLabel ? `${undoLabel}d: ${r.name} is back${r.kind === 'POSTING' ? ' on the Trainees tab' : ''}.` : `Undone: ${what} of ${r.name}.`,
     );
     setBusy(false);
     if (ok) onClose();

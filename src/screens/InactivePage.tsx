@@ -7,21 +7,23 @@ import { useAction, useApp, useKeep } from '../state';
 import * as store from '../data/store';
 import { Icon, PageHead, Stat, Tabs } from '../components/ui';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
-import { RejoinDialog } from '../components/StaffDialogs';
+import { RejoinDialog, RequestDecision } from '../components/StaffDialogs';
 import { isHeadOffice } from '../data/scope';
 import { isTrainee } from '../data/designations';
-import { isGeneralHo, isOnHold, type Staff } from '../data/types';
+import { isGeneralHo, isOnHold, type Staff, type StaffRequest } from '../data/types';
 import { ExtendDialog, PostingDialog } from '../components/TraineeDialogs';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { extensionCounts, probationRemark } from '../lib/requests';
 import { downloadXlsx, fileStamp } from '../lib/excel';
 
 type Kind = 'trainees' | 'temp';
+type Tab = Kind | 'posted';
 
-export function InactivePage({ initial }: { initial?: Kind }) {
+export function InactivePage({ initial }: { initial?: Tab }) {
   const { model, nav } = useApp();
-  const tab: Kind = initial ?? 'trainees';
-  const setTab = (t: Kind) => nav({ page: 'inactive', tab: t });
+  const tab: Tab = initial ?? 'trainees';
+  const setTab = (t: Tab) => nav({ page: 'inactive', tab: t });
+  const posted = model.requests.filter((r) => r.kind === 'POSTING' && (r.status === 'Approved' || r.status === 'Scheduled')).length;
   const trainees = model.staff.filter((s) => s.status === 'Active' && isTrainee(s)).length;
   const temps = model.staff.filter((s) => s.status === 'Removed' && isOnHold(s)).length;
   return (
@@ -29,9 +31,10 @@ export function InactivePage({ initial }: { initial?: Kind }) {
       <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily or are suspended, until they rejoin." />
       <Tabs value={tab} onChange={setTab} items={[
         { value: 'trainees', label: <>Trainees <span className="num text-muted">({trainees})</span></> },
+        { value: 'posted', label: <>Posted <span className="num text-muted">({posted})</span></> },
         { value: 'temp', label: <>Temporary resigns & suspended <span className="num text-muted">({temps})</span></> },
       ]} />
-      <InactiveList key={tab} kind={tab} />
+      {tab === 'posted' ? <PostedList /> : <InactiveList key={tab} kind={tab} />}
     </>
   );
 }
@@ -244,6 +247,56 @@ function InactiveList({ kind }: { kind: Kind }) {
       {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
       {posting && <PostingDialog staff={posting} onClose={() => setPosting(null)} />}
       {extending && <ExtendDialog staff={extending} times={extCount.get(extending.id) ?? 0} onClose={() => setExtending(null)} />}
+    </>
+  );
+}
+
+/** v2.4.27: trainees whose final posting went through (or is scheduled). HO HRM can Restore one posted by mistake:
+ *  the person goes back to the Trainees tab as a trainee at the old office, with the old remark. */
+function PostedList() {
+  const { model } = useApp();
+  const admin = model.me.role === 'Admin';
+  const [q, setQ] = useKeep('inactive.posted.q', '');
+  const [restoring, setRestoring] = useState<StaffRequest | null>(null);
+  const rows = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return model.requests.filter((r) => r.kind === 'POSTING' && (r.status === 'Approved' || r.status === 'Scheduled'))
+      .filter((r) => !t || r.staffId.toLowerCase().includes(t) || r.name.toLowerCase().includes(t))
+      .sort((a, z) => (z.payload.effectiveDate ?? '').localeCompare(a.payload.effectiveDate ?? '') || a.name.localeCompare(z.name));
+  }, [model.requests, q]);
+  return (
+    <>
+      <p className="mb-3 text-sm text-muted">Trainees confirmed with Confirm Posting. They now count in total staff at their posting.{admin && ' Restore brings one posted by mistake back to the Trainees tab.'}</p>
+      <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-4">
+        <div className="col-span-2">
+          <label className="label" htmlFor="po-q">Staff ID or name</label>
+          <input id="po-q" className="input" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      </div>
+      <div className="mb-2 text-sm text-muted">{rows.length} posted</div>
+      <div className="panel tbl-wrap max-h-[70vh]">
+        <table className="tbl">
+          <thead><tr>{admin && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>Posted</th><th>Designation</th><th>By</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                {admin && <td className="whitespace-nowrap"><button className="btn btn-sm" onClick={() => setRestoring(r)} aria-label={`Restore ${r.name} as trainee`}><Icon name="undo" className="h-3.5 w-3.5" /> Restore</button></td>}
+                <td className="whitespace-nowrap">{fmtDate(r.payload.effectiveDate)}{r.status === 'Scheduled' && <div><span className="chip bg-pme/10 text-pme">Scheduled</span></div>}</td>
+                <td className="whitespace-nowrap"><IdLink staffRef={r.staffRef} staffId={r.staffId} /></td>
+                <td className="min-w-[9rem]"><PersonLink staffRef={r.staffRef} name={r.name} /></td>
+                <td className="min-w-[12rem] text-[13px]">
+                  <OfficeLink id={r.officeId} />{r.toOfficeId && r.toOfficeId !== r.officeId && <> <span className="text-muted">→</span> <OfficeLink id={r.toOfficeId} highlight={r.staffRef ?? undefined} /></>}
+                  {r.payload.note && <div className="text-xs text-muted">{r.payload.note}</div>}
+                </td>
+                <td className="min-w-[11rem]">{r.payload.toDesignation}{r.payload.toProgram && <span className="ml-1 text-xs text-muted">({r.payload.toProgram})</span>}</td>
+                <td className="whitespace-nowrap text-muted">{r.createdBy}<div className="text-xs">{r.decidedBy && r.decidedBy !== r.createdBy ? `validated by ${r.decidedBy}` : fmtDate(r.decidedAt ?? r.createdAt)}</div></td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={7} className="py-8 text-center text-muted">Nobody has been posted with Confirm Posting yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {restoring && <RequestDecision r={restoring} mode="undo" undoLabel="Restore" onClose={() => setRestoring(null)} />}
     </>
   );
 }

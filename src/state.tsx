@@ -15,7 +15,7 @@ export type Route =
   | { page: 'transfers' }
   | { page: 'resign' }
   | { page: 'probations' }
-  | { page: 'inactive'; tab?: 'trainees' | 'temp' }
+  | { page: 'inactive'; tab?: 'trainees' | 'temp' | 'posted' }
   | { page: 'permissions' }
   | { page: 'requests'; kind?: RequestKind }
   | { page: 'admin'; tab: AdminTab };
@@ -36,6 +36,7 @@ export function parseHash(h: string): Route {
   if (s === 'probations') return { page: 'probations' };
   if (s === 'trainees' || s === 'inactive' || s === 'inactive-trainees') return { page: 'inactive', tab: 'trainees' };
   if (s === 'inactive-temp') return { page: 'inactive', tab: 'temp' };
+  if (s === 'trainees-posted') return { page: 'inactive', tab: 'posted' };
   if (s === 'permissions') return { page: 'permissions' };
   if (s === 'requests') return { page: 'requests' };
   const rk = s.match(/^requests-(hire|transfer|resign|remove)$/);
@@ -57,7 +58,7 @@ export function toHash(r: Route): string {
     case 'transfers': return 'transfers';
     case 'resign': return 'resignations';
     case 'probations': return 'probations';
-    case 'inactive': return r.tab === 'temp' ? 'inactive-temp' : 'inactive';
+    case 'inactive': return r.tab === 'temp' ? 'inactive-temp' : r.tab === 'posted' ? 'trainees-posted' : 'inactive';
     case 'permissions': return 'permissions';
     case 'requests': return r.kind ? `requests-${r.kind.toLowerCase()}` : 'requests';
     case 'admin': return 'admin-' + r.tab;
