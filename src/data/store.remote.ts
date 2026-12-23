@@ -375,6 +375,10 @@ export async function restoreRecord(kind: DeletedKind, ref: string): Promise<voi
 }
 
 // ---------------------------------------------------------------- trainees (v2.4.22)
+/** v2.4.28: restore a trainee's posting — HO HRM at once; General HO users ask HO HRM. */
+export async function askUndo(requestId: string, note: string): Promise<ActResult> {
+  return (await act('api_request_undo_ask', { p_id: requestId, p_note: note })) as ActResult;
+}
 export async function postTrainee(i: PostingInput): Promise<ActResult> {
   return (await act('api_trainee_posting', { p_input: i })) as ActResult;
 }

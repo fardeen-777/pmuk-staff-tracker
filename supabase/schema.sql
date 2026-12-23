@@ -130,7 +130,7 @@ create index on app.leaves (staff_ref);
 -- steps: who has to validate, e.g. [{role:'HRA', scope:<region id>, label, status:'Waiting'|'Approved'|'Rejected'|'Superseded', by, at, note}]
 create table app.requests (
   id uuid primary key default gen_random_uuid(),
-  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN', 'POSTING', 'EXTEND')),  -- v2.4.22: POSTING, EXTEND (trainees)
+  kind text not null constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN', 'POSTING', 'EXTEND', 'UNDO')),  -- v2.4.22: POSTING, EXTEND (trainees); v2.4.28: UNDO (restore asked by a General HO user)
   -- v2.4.3: Scheduled = validated, waits for its effective date (transfers and resignations dated in the future)
   status text not null default 'Pending' constraint requests_status_check check (status in ('Pending', 'Scheduled', 'Approved', 'Rejected', 'Cancelled', 'Undone')),
   staff_ref uuid, staff_id text not null, name text not null, designation text not null default '', program text not null default '',
@@ -1090,9 +1090,9 @@ create function app.chain(p_kind text, o app.offices) returns jsonb language sql
       ('LEAVE', 'HRA', 1),
       ('CONFIRM', 'HO_CONFIRM', 1), ('CONFIRM', 'Admin', 2),
       ('POSTING', 'HO_CONFIRM', 1), ('POSTING', 'Admin', 2), ('EXTEND', 'HO_CONFIRM', 1), ('EXTEND', 'Admin', 2),
-      ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1), ('REJOIN', 'Admin', 1)) x(kind, role, n)
+      ('REMOVE', 'Admin', 1), ('STAFFID', 'Admin', 1), ('REJOIN', 'Admin', 1), ('UNDO', 'Admin', 1)) x(kind, role, n)
     where x.kind = p_kind
-      and (p_kind in ('CONFIRM', 'POSTING', 'EXTEND') or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
+      and (p_kind in ('CONFIRM', 'POSTING', 'EXTEND', 'UNDO') or app.role_on(case when x.role like 'HO\_%' then 'HO' else x.role end, p_kind, o.region_id))
   )
   select coalesce((select jsonb_agg(app.mk_step(w.role, o) order by w.n) from want w), jsonb_build_array(app.mk_step('Admin', o))) $$;
 create function app.leave_steps(o app.offices) returns jsonb language sql stable as $$ select app.chain('LEAVE', o) $$;
@@ -1127,7 +1127,7 @@ create function app.audience(r app.requests) returns table (role text, scope tex
     select st->>'role' as role, st->>'scope' as scope from jsonb_array_elements(r.steps) st
     union all select 'AM', o.area_id from app.offices o where o.id = r.office_id and o.area_id is not null
     union all select app.head_role(o), app.scope_of(app.head_role(o), o) from app.offices o where o.id = r.office_id
-    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind in ('RESIGN', 'CONFIRM', 'REMOVE', 'POSTING', 'EXTEND')
+    union all select 'HRA', o.region_id from app.offices o where o.id = r.office_id and r.kind in ('RESIGN', 'CONFIRM', 'REMOVE', 'POSTING', 'EXTEND', 'UNDO')
     union all select 'HO_HIRING', null where r.kind = 'CONFIRM'
     union all select 'AM', t.area_id from app.offices t where t.id = r.to_office_id and t.area_id is not null
     union all select 'HRA', t.region_id from app.offices t where t.id = r.to_office_id
@@ -1164,6 +1164,7 @@ create function app.req_text(r app.requests) returns text language sql stable as
       || ' to ' || coalesce((select app.label(o) from app.offices o where o.id = r.to_office_id), '') || ' as ' || coalesce(r.payload->>'toDesignation', '')
     when 'EXTEND' then 'training extension for ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
       || ': ' || coalesce(r.payload->>'months', '?') || ' month(s), training now ends ' || app.fmt_date((r.payload->>'newEnd')::date)
+    when 'UNDO' then 'restore (undo) of the ' || coalesce(r.payload->>'targetText', 'request') || ' — ' || r.name || ' (' || r.staff_id || ') goes back to how they were'
     when 'STAFFID' then 'Staff ID change for ' || r.name || ': ' || coalesce(r.payload->>'from', '') || ' → ' || coalesce(r.payload->>'to', '')
       || ', ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
     else 'removal of ' || r.name || ' (' || r.staff_id || '), ' || coalesce((select app.label(o) from app.offices o where o.id = r.office_id), '')
@@ -1182,9 +1183,9 @@ create function app.j_request(r app.requests) returns jsonb language sql stable 
 create function app.check_open(p_staff uuid) returns void language plpgsql stable as $$
 declare k text;
 begin
-  select kind into k from app.requests where staff_ref = p_staff and status = 'Pending' and kind in ('TRANSFER', 'RESIGN', 'REMOVE', 'POSTING') limit 1;
+  select kind into k from app.requests where staff_ref = p_staff and status = 'Pending' and kind in ('TRANSFER', 'RESIGN', 'REMOVE', 'POSTING', 'UNDO') limit 1;
   if k is not null then
-    perform app.fail('This person already has a ' || lower(case k when 'TRANSFER' then 'transfer' when 'RESIGN' then 'resignation' when 'POSTING' then 'final posting' else 'removal' end)
+    perform app.fail('This person already has a ' || lower(case k when 'TRANSFER' then 'transfer' when 'RESIGN' then 'resignation' when 'POSTING' then 'final posting' when 'UNDO' then 'restore' else 'removal' end)
       || ' request waiting. Finish or cancel that one first.');
   end if;
   select kind into k from app.requests where staff_ref = p_staff and status = 'Scheduled' limit 1;
@@ -1661,6 +1662,10 @@ begin
       if eff > app.today() then return app.schedule(a, r, n, eff); end if;
       update app.requests set payload = payload || app.do_posting(a, cur, o, t, r.payload, r.id) where id = r.id returning * into r;
       res := cur.id::text;
+    elsif r.kind = 'UNDO' then
+      -- v2.4.28: HO HRM approved a restore — run the undo of the target request
+      perform app.undo_request(a, (r.payload->>'targetId')::uuid);
+      res := cur.id::text;
     elsif r.kind = 'EXTEND' then
       perform app.do_extend(a, cur, o, r);
       res := cur.id::text;
@@ -1808,12 +1813,13 @@ begin
 end $$;
 
 /** HO HRM: reverse a finished request (the Thanos snap, backwards). */
-create function public.api_request_undo(p_token text, p_id uuid) returns void
-language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.require_admin(p_token); r app.requests; cur app.staff; o app.offices;
+/** v2.4.28: the undo itself, also run when HO HRM approves an UNDO request (p_token is only needed to undo new leave). */
+create function app.undo_request(a app.actor, p_id uuid, p_token text default null) returns void language plpgsql as $$
+declare r app.requests; cur app.staff; o app.offices;
 begin
   select * into r from app.requests where id = p_id for update;
   if r.id is null then perform app.fail('Request not found.'); end if;
+  if r.kind = 'UNDO' then perform app.fail('A restore cannot be undone. Post the person again with Confirm Posting.'); end if;
   if r.status not in ('Approved', 'Scheduled') then perform app.fail('Only finished (approved) or scheduled requests can be undone.'); end if;
   if r.status = 'Scheduled' then
     -- nothing has happened yet: just drop it
@@ -1894,6 +1900,40 @@ begin
   end if;
   update app.requests set status = 'Undone', undone_by = app.actor_label(a), undone_at = now() where id = r.id returning * into r;
   perform app.notify_all(r, 'HO HRM undid the ' || app.req_text(r) || '.', a);
+end $$;
+
+create function public.api_request_undo(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, public as $$
+begin
+  perform app.undo_request(app.require_admin(p_token), p_id, p_token);
+end $$;
+
+/** v2.4.28: ask HO HRM to undo (restore) — General HO users, for a trainee's final posting. HO HRM: done at once.
+    The UNDO request carries targetId; HO HRM's approval runs the undo. */
+create function public.api_request_undo_ask(p_token text, p_id uuid, p_note text default '') returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); t app.requests; cur app.staff; o app.offices; r app.requests; n text := btrim(coalesce(p_note, ''));
+begin
+  select * into t from app.requests where id = p_id;
+  if t.id is null then perform app.fail('Record not found.'); end if;
+  if t.kind <> 'POSTING' then perform app.fail('Only a trainee''s final posting can be restored this way.'); end if;
+  if not app.can_trainee_act(a) then perform app.fail('Only HO HRM and General HO users can restore a posting.'); end if;
+  if t.status not in ('Approved', 'Scheduled') then perform app.fail('This posting is already ' || lower(t.status) || '.'); end if;
+  if a.role = 'Admin' then
+    perform app.undo_request(a, t.id, p_token);
+    return jsonb_build_object('applied', true);
+  end if;
+  if exists (select 1 from app.requests q where q.kind = 'UNDO' and q.status = 'Pending' and q.payload->>'targetId' = t.id::text) then
+    perform app.fail('A restore of this posting is already waiting for HO HRM.');
+  end if;
+  select * into cur from app.staff where id = t.staff_ref;
+  if cur.id is null then perform app.fail('Staff record not found.'); end if;
+  select * into o from app.offices where id = cur.office_id;
+  r := app.new_request(a, 'UNDO', cur, o, null, jsonb_build_object('targetId', t.id, 'targetKind', t.kind, 'targetText', app.req_text(t),
+    'targetOfficeId', t.office_id, 'note', n, 'requestedBy', app.actor_label(a)), app.chain('UNDO', o));
+  perform app.notify_all(r, app.actor_label(a) || ' asks: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, a);
+  perform app.log(a, 'REQUEST', o, cur, '[]', 'Restore requested: ' || app.req_text(t) || case when n <> '' then ' · ' || n else '' end, r.id::text);
+  return jsonb_build_object('applied', false, 'requestId', r.id);
 end $$;
 
 /** HO HRM: undo a transfer from the Transfers page (also those made before v2.2). */

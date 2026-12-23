@@ -5,12 +5,12 @@ import { fmtDate, todayYmd } from './util';
 
 export const KIND_LABEL: Record<RequestKind, string> = {
   HIRE: 'New hire', TRANSFER: 'Transfer', RESIGN: 'Resignation', REMOVE: 'Removal', LEAVE: 'Leave', CONFIRM: 'Confirmation', STAFFID: 'Staff ID change', REJOIN: 'Rejoin',
-  POSTING: 'Final posting', EXTEND: 'Training extension',
+  POSTING: 'Final posting', EXTEND: 'Training extension', UNDO: 'Restore',
 };
 export const KIND_CHIP: Record<RequestKind, string> = {
   HIRE: 'bg-ok/10 text-ok', TRANSFER: 'bg-pme/10 text-pme', RESIGN: 'bg-danger-soft text-danger', REMOVE: 'bg-warn-soft text-warn',
   LEAVE: 'bg-sunken text-ink', CONFIRM: 'bg-brand-soft text-brand', STAFFID: 'bg-warn-soft text-warn', REJOIN: 'bg-ok/10 text-ok',
-  POSTING: 'bg-ok/10 text-ok', EXTEND: 'bg-warn-soft text-warn',
+  POSTING: 'bg-ok/10 text-ok', EXTEND: 'bg-warn-soft text-warn', UNDO: 'bg-danger-soft text-danger',
 };
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   Pending: 'Waiting', Scheduled: 'Scheduled', Approved: 'Done', Rejected: 'Rejected', Cancelled: 'Cancelled', Undone: 'Undone',
@@ -43,7 +43,7 @@ export function progress(r: StaffRequest): string {
 
 /** Open transfer / resignation / removal per person (one at a time; the buttons hide while one is open). */
 export function openRequestMap(list: StaffRequest[]): Map<string, StaffRequest> {
-  return new Map(list.filter((r) => (r.status === 'Pending' || r.status === 'Scheduled') && (r.kind === 'TRANSFER' || r.kind === 'RESIGN' || r.kind === 'REMOVE' || r.kind === 'POSTING') && r.staffRef).map((r) => [r.staffRef!, r]));
+  return new Map(list.filter((r) => (r.status === 'Pending' || r.status === 'Scheduled') && (r.kind === 'TRANSFER' || r.kind === 'RESIGN' || r.kind === 'REMOVE' || r.kind === 'POSTING' || r.kind === 'UNDO') && r.staffRef).map((r) => [r.staffRef!, r]));
 }
 /** Waiting requests of one kind per person (leave, confirmation). */
 export function pendingByStaff(list: StaffRequest[], kind: RequestKind): Map<string, StaffRequest> {
@@ -74,6 +74,7 @@ export function requestRemark(r: StaffRequest): string {
     case 'LEAVE': return `Leave pending: ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)} (${r.payload.type}) · waiting for HR&Admin`;
     case 'CONFIRM': return `Confirmation open · ${progress(r)} validations`;
     case 'POSTING': return `Final posting to ${r.toOfficeName ?? r.officeName} as ${r.payload.toDesignation} · ${progress(r)} validations`;
+    case 'UNDO': return `Restore to trainee requested · waiting for HO HRM`;
     case 'EXTEND': return `Training extension (${r.payload.months} month${Number(r.payload.months) === 1 ? '' : 's'}) · ${progress(r)} validations`;
     default: return `New hire · ${progress(r)} validations`;
   }
@@ -96,6 +97,7 @@ export function requestWhat(r: StaffRequest): string {
     case 'REMOVE': return `${r.officeName} · ${r.payload.reason}${r.payload.note ? ` — ${r.payload.note}` : ''} · effective ${fmtDate(r.payload.date)}`;
     case 'LEAVE': return `${r.officeName} · ${r.payload.type} (${r.payload.category}) · ${fmtDate(r.payload.from)} – ${fmtDate(r.payload.to)}${r.payload.id ? ' · change to existing leave' : ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
     case 'POSTING': return `${postingMove(r)} as ${r.payload.toDesignation}${r.payload.toProgram ? ` (${r.payload.toProgram})` : ''} · ${r.status === 'Scheduled' ? 'takes effect' : 'effective'} ${fmtDate(r.payload.effectiveDate)}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
+    case 'UNDO': return `${r.officeName} · undo: ${r.payload.targetText ?? ''}${r.payload.note ? ` · ${r.payload.note}` : ''}`;
     case 'EXTEND': return `${r.officeName} · training ends ${fmtDate(r.payload.oldEnd)} → ${fmtDate(r.payload.newEnd)} (+${r.payload.months} month${Number(r.payload.months) === 1 ? '' : 's'}) · ${r.payload.reason}`;
     case 'CONFIRM': return `${r.officeName} · ${r.payload.training ? 'training' : 'probation'} ends ${fmtDate(r.payload.probationEnd)}${r.payload.newDesignation ? ` · confirmed as ${r.payload.newDesignation}${r.payload.newProgram ? ` (${r.payload.newProgram})` : ''}` : ` · form due ${fmtDate(r.payload.formDue)}`}`;
     default: return `${r.officeName} · ${r.designation}${r.payload.duplicateAt ? ` · Staff ID already at ${r.payload.duplicateAt}` : ''}`;

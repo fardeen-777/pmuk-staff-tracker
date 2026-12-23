@@ -58,7 +58,7 @@ export function RequestRecords({ list, empty, showKind }: { list: StaffRequest[]
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm btn-primary" onClick={() => setDeciding({ r, mode: 'approve' })}><Icon name="check" className="h-3.5 w-3.5" /> {admin ? 'Validate' : 'Approve'}</button>}
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'reject' })}>{r.kind === 'CONFIRM' ? 'No' : 'Reject'}</button>}
       {r.status === 'Pending' && !admin && canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel</button>}
-      {(r.status === 'Approved' || r.status === 'Scheduled') && admin && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })} aria-label={`Undo for ${r.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
+      {(r.status === 'Approved' || r.status === 'Scheduled') && admin && r.kind !== 'UNDO' && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })} aria-label={`Undo for ${r.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
       {canDel && r.status !== 'Pending' && r.status !== 'Scheduled' && <DeleteRecordButton kind="REQUEST" refId={r.id} what={`${KIND_LABEL[r.kind].toLowerCase()} record of ${r.name}`} />}
     </div>
   );

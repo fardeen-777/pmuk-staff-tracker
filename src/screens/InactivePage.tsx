@@ -5,7 +5,7 @@
 import { useMemo, useState } from 'react';
 import { useAction, useApp, useKeep } from '../state';
 import * as store from '../data/store';
-import { Icon, PageHead, Stat, Tabs } from '../components/ui';
+import { Field, Icon, Modal, Notice, PageHead, Stat, Tabs } from '../components/ui';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { RejoinDialog, RequestDecision } from '../components/StaffDialogs';
 import { isHeadOffice } from '../data/scope';
@@ -256,8 +256,13 @@ function InactiveList({ kind }: { kind: Kind }) {
 function PostedList() {
   const { model } = useApp();
   const admin = model.me.role === 'Admin';
+  const me = model.me;
+  // v2.4.28: General HO users can press Restore too; theirs waits for HO HRM's approval
+  const canRestore = admin || (me.role === 'HO' && isGeneralHo(me.hoRoles));
   const [q, setQ] = useKeep('inactive.posted.q', '');
   const [restoring, setRestoring] = useState<StaffRequest | null>(null);
+  const [asking, setAsking] = useState<StaffRequest | null>(null);
+  const waiting = useMemo(() => new Set(model.requests.filter((r) => r.kind === 'UNDO' && r.status === 'Pending').map((r) => String(r.payload.targetId))), [model.requests]);
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase();
     return model.requests.filter((r) => r.kind === 'POSTING' && (r.status === 'Approved' || r.status === 'Scheduled'))
@@ -266,7 +271,7 @@ function PostedList() {
   }, [model.requests, q]);
   return (
     <>
-      <p className="mb-3 text-sm text-muted">Trainees confirmed with Confirm Posting. They now count in total staff at their posting.{admin && ' Restore brings one posted by mistake back to the Trainees tab.'}</p>
+      <p className="mb-3 text-sm text-muted">Trainees confirmed with Confirm Posting. They now count in total staff at their posting.{canRestore && (admin ? ' Restore brings one posted by mistake back to the Trainees tab.' : ' Restore asks HO HRM to bring one posted by mistake back to the Trainees tab.')}</p>
       <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-4">
         <div className="col-span-2">
           <label className="label" htmlFor="po-q">Staff ID or name</label>
@@ -276,11 +281,13 @@ function PostedList() {
       <div className="mb-2 text-sm text-muted">{rows.length} posted</div>
       <div className="panel tbl-wrap max-h-[70vh]">
         <table className="tbl">
-          <thead><tr>{admin && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>Posted</th><th>Designation</th><th>By</th></tr></thead>
+          <thead><tr>{canRestore && <th className="w-px" />}<th>Effective</th><th>Staff ID</th><th>Name</th><th>Posted</th><th>Designation</th><th>By</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                {admin && <td className="whitespace-nowrap"><button className="btn btn-sm" onClick={() => setRestoring(r)} aria-label={`Restore ${r.name} as trainee`}><Icon name="undo" className="h-3.5 w-3.5" /> Restore</button></td>}
+                {canRestore && <td className="whitespace-nowrap">{waiting.has(r.id)
+                  ? <span className="chip bg-warn-soft text-warn">Restore waiting</span>
+                  : <button className="btn btn-sm" onClick={() => (admin ? setRestoring(r) : setAsking(r))} aria-label={`Restore ${r.name} as trainee`}><Icon name="undo" className="h-3.5 w-3.5" /> Restore</button>}</td>}
                 <td className="whitespace-nowrap">{fmtDate(r.payload.effectiveDate)}{r.status === 'Scheduled' && <div><span className="chip bg-pme/10 text-pme">Scheduled</span></div>}</td>
                 <td className="whitespace-nowrap"><IdLink staffRef={r.staffRef} staffId={r.staffId} /></td>
                 <td className="min-w-[9rem]"><PersonLink staffRef={r.staffRef} name={r.name} /></td>
@@ -297,6 +304,25 @@ function PostedList() {
         </table>
       </div>
       {restoring && <RequestDecision r={restoring} mode="undo" undoLabel="Restore" onClose={() => setRestoring(null)} />}
+      {asking && <AskRestore r={asking} onClose={() => setAsking(null)} />}
     </>
+  );
+}
+
+/** v2.4.28: a General HO user's Restore — sent to HO HRM, who approves it on the Requests page. */
+function AskRestore({ r, onClose }: { r: StaffRequest; onClose: () => void }) {
+  const act = useAction();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title={`Restore — ${r.name}`} onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Back</button>
+        <button className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); const ok = await act(() => store.askUndo(r.id, note.trim()), `Sent to HO HRM. ${r.name} stays posted until it is approved.`); setBusy(false); if (ok) onClose(); }}>Send for approval</button></>}>
+      <div className="space-y-3 text-sm">
+        <p className="text-muted"><span className="font-mono">{r.staffId}</span> · posted as {r.payload.toDesignation}{r.toOfficeName ? ` at ${r.toOfficeName}` : ''} · effective {fmtDate(r.payload.effectiveDate)}</p>
+        <Notice kind="info">This needs HO HRM's approval. Once approved, {r.name} goes back to the Trainees tab as a trainee at {r.officeName}, with the old remark.</Notice>
+        <Field label="Why? (optional)" htmlFor="ar-note"><input id="ar-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Posted to the wrong branch" /></Field>
+      </div>
+    </Modal>
   );
 }

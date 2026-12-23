@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.24.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.28.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.24 (keeps all data). Works on a v2.0 – v2.4.23 database.
+-- PMUK Staff Tracker — database update to v2.4.28 (keeps all data). Works on a v2.0 – v2.4.27 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -102,7 +102,7 @@ create table if not exists app.requests (
 create index if not exists requests_status_idx on app.requests (status);
 create index if not exists requests_staff_ref_idx on app.requests (staff_ref);
 alter table app.requests drop constraint if exists requests_kind_check;
-alter table app.requests add constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN', 'POSTING', 'EXTEND'));
+alter table app.requests add constraint requests_kind_check check (kind in ('HIRE', 'TRANSFER', 'RESIGN', 'REMOVE', 'LEAVE', 'CONFIRM', 'STAFFID', 'REJOIN', 'POSTING', 'EXTEND', 'UNDO'));
 -- resignations recorded before v2.4.6 had a free-text reason only: they become "Others" with that text as the note
 update app.requests set payload = payload || '{"reasonType":"Others","resignType":"Normal"}'::jsonb where kind = 'RESIGN' and not payload ? 'reasonType';
 alter table app.requests drop constraint if exists requests_status_check;
@@ -232,5 +232,5 @@ ${reload}
 
 select 'Update to v2.4.22 done' as result;
 `;
-writeFileSync('supabase/update-2.4.24.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.24.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.28.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.28.sql', update.length / 1024 | 0, 'KB');

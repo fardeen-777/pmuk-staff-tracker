@@ -49,6 +49,7 @@ export const closeLeave = fwd('closeLeave');
 export const applyResignation = fwd('applyResignation');
 export const rejoinStaff = fwd('rejoinStaff');
 export const postTrainee = fwd('postTrainee');
+export const askUndo = fwd('askUndo');
 export const deleteRecord = fwd('deleteRecord');
 export const restoreRecord = fwd('restoreRecord');
 export const extendTraining = fwd('extendTraining');
