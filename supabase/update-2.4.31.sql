@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.30 (keeps all data). Works on a v2.0 – v2.4.29 database.
+-- PMUK Staff Tracker — database update to v2.4.31 (keeps all data). Works on a v2.0 – v2.4.30 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -135,6 +135,26 @@ create table if not exists app.office_comments (
 );
 create index if not exists office_comments_office_idx on app.office_comments (office_id);
 create table if not exists app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+-- v2.4.31: Recruitment — candidate profiles (phase 1: profiles only; phase 2 will add actions and appointment letters)
+create table if not exists app.candidates (
+  id uuid primary key default gen_random_uuid(),
+  region_id text not null,
+  post text not null default 'Community Manager-1',
+  exam_venue text not null default '', exam_date date, exam_serial text not null default '',
+  name text not null, father_name text not null default '',
+  education text not null default '',
+  dob date, age_text text not null default '',
+  home_district text not null default '', home_upazila text not null default '',
+  exp_current text not null default '', exp_previous text not null default '', cm_tenure text not null default '',
+  mobile text not null default '', exam_fee numeric,
+  marks_written numeric check (marks_written between 0 and 50), marks_viva numeric check (marks_viva between 0 and 40),
+  marks_physical numeric check (marks_physical between 0 and 10),
+  remarks text not null default '', note text not null default '',
+  status text not null default 'Profile',
+  created_at timestamptz not null default now(), created_by text not null default '', created_by_user text,
+  updated_at timestamptz not null default now(), updated_by text not null default ''
+);
+create index if not exists candidates_region on app.candidates (region_id);
 -- v2.4.24: records hidden by Admin / HO users with the DELETE role (recoverable). kind: REQUEST, TRANSFER, LEAVE, LEAVER (a person on the Resignations / Removed list)
 create table if not exists app.deleted_records (
   kind text not null check (kind in ('REQUEST', 'TRANSFER', 'LEAVE', 'LEAVER')), ref text not null,
@@ -160,7 +180,7 @@ create table if not exists app.notice_reads (user_id text not null, notice_id bi
 do $$
 declare t text;
 begin
-  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records'] loop
+  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records', 'candidates'] loop
     if not exists (select 1 from pg_trigger where tgname = 'bump' and tgrelid = ('app.' || t)::regclass) then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -2219,6 +2239,92 @@ begin
   get diagnostics n = row_count;
   if n = 0 then perform app.fail('This record is not deleted.'); end if;
   perform app.log(a, 'EDIT', null, null, '[]', 'Restored a deleted ' || lower(p_kind) || ' record.');
+end $$;
+
+-- ---- v2.4.31 Recruitment: candidate profiles ---------------------------------------------------------------------------
+/** Who works on Recruitment: HO HRM, the Hiring admin, and HR&Admin (own Region only). */
+create function app.can_recruit(a app.actor) returns boolean language sql immutable as $$
+  select a.role in ('Admin', 'HRA') or (a.role = 'HO' and 'HIRING' = any(coalesce(a.ho_roles, '{}'::text[]))) $$;
+create function app.recruit_region_ok(a app.actor, p_region text) returns boolean language sql immutable as $$
+  select a.role <> 'HRA' or a.region_id is null or a.region_id = p_region $$;
+
+create function app.j_candidate(c app.candidates) returns jsonb language sql stable as $$
+  select jsonb_build_object('id', c.id, 'regionId', c.region_id, 'post', c.post, 'examVenue', c.exam_venue, 'examDate', app.ymd(c.exam_date),
+    'examSerial', c.exam_serial, 'name', c.name, 'fatherName', c.father_name, 'education', c.education, 'dob', app.ymd(c.dob), 'ageText', c.age_text,
+    'homeDistrict', c.home_district, 'homeUpazila', c.home_upazila, 'expCurrent', c.exp_current, 'expPrevious', c.exp_previous, 'cmTenure', c.cm_tenure,
+    'mobile', c.mobile, 'examFee', c.exam_fee, 'marksWritten', c.marks_written, 'marksViva', c.marks_viva, 'marksPhysical', c.marks_physical,
+    'remarks', c.remarks, 'note', c.note, 'status', c.status,
+    'createdAt', app.iso(c.created_at), 'createdBy', c.created_by, 'updatedAt', app.iso(c.updated_at), 'updatedBy', c.updated_by) $$;
+
+create function public.api_recruit_list(p_token text) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token);
+begin
+  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
+  return coalesce((select jsonb_agg(app.j_candidate(c) order by c.exam_date desc nulls last, nullif(regexp_replace(c.exam_serial, '\D', '', 'g'), '')::numeric nulls last, c.created_at)
+    from app.candidates c where app.recruit_region_ok(a, c.region_id)), '[]');
+end $$;
+
+/** Create (no id) or update (id) a candidate profile. */
+create function public.api_recruit_save(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); c app.candidates; i jsonb := coalesce(p_input, '{}'); rid text := coalesce(i->>'regionId', ''); mob text;
+  num numeric; k text;
+begin
+  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
+  if a.role = 'HRA' and a.region_id is not null then rid := a.region_id; end if;
+  if not exists (select 1 from app.regions where id = rid) then perform app.fail('Choose the Region.'); end if;
+  if btrim(coalesce(i->>'name', '')) = '' then perform app.fail('Write the candidate''s name.'); end if;
+  mob := regexp_replace(coalesce(i->>'mobile', ''), '\D', '', 'g');
+  if mob <> '' then
+    if length(mob) = 13 and mob like '880%' then mob := substr(mob, 3); end if;
+    if length(mob) = 10 then mob := '0' || mob; end if;
+    if length(mob) <> 11 then perform app.fail('The mobile number must have 11 digits.'); end if;
+  end if;
+  foreach k in array array['marksWritten', 'marksViva', 'marksPhysical', 'examFee'] loop
+    if coalesce(i->>k, '') <> '' and (i->>k) !~ '^\d+(\.\d+)?$' then perform app.fail('Marks and fee must be numbers.'); end if;
+  end loop;
+  if nullif(i->>'marksWritten', '')::numeric > 50 or nullif(i->>'marksViva', '')::numeric > 40 or nullif(i->>'marksPhysical', '')::numeric > 10 then
+    perform app.fail('Marks are out of 50 (written), 40 (viva) and 10 (physical appearance).');
+  end if;
+  if nullif(i->>'id', '') is not null then
+    select * into c from app.candidates where id = (i->>'id')::uuid for update;
+    if c.id is null then perform app.fail('Profile not found.'); end if;
+    if not app.recruit_region_ok(a, c.region_id) then perform app.fail('This profile belongs to another Region.'); end if;
+    update app.candidates set region_id = rid, post = coalesce(nullif(btrim(i->>'post'), ''), post), exam_venue = btrim(coalesce(i->>'examVenue', '')),
+      exam_date = nullif(i->>'examDate', '')::date, exam_serial = btrim(coalesce(i->>'examSerial', '')), name = app.norm(i->>'name'),
+      father_name = app.norm(coalesce(i->>'fatherName', '')), education = btrim(coalesce(i->>'education', '')),
+      dob = nullif(i->>'dob', '')::date, age_text = btrim(coalesce(i->>'ageText', '')),
+      home_district = app.norm(coalesce(i->>'homeDistrict', '')), home_upazila = app.norm(coalesce(i->>'homeUpazila', '')),
+      exp_current = btrim(coalesce(i->>'expCurrent', '')), exp_previous = btrim(coalesce(i->>'expPrevious', '')), cm_tenure = btrim(coalesce(i->>'cmTenure', '')),
+      mobile = mob, exam_fee = nullif(i->>'examFee', '')::numeric,
+      marks_written = nullif(i->>'marksWritten', '')::numeric, marks_viva = nullif(i->>'marksViva', '')::numeric, marks_physical = nullif(i->>'marksPhysical', '')::numeric,
+      remarks = btrim(coalesce(i->>'remarks', '')), note = btrim(coalesce(i->>'note', '')),
+      updated_at = now(), updated_by = app.actor_label(a)
+     where id = c.id returning * into c;
+  else
+    insert into app.candidates (region_id, post, exam_venue, exam_date, exam_serial, name, father_name, education, dob, age_text, home_district, home_upazila,
+      exp_current, exp_previous, cm_tenure, mobile, exam_fee, marks_written, marks_viva, marks_physical, remarks, note, created_by, created_by_user, updated_by)
+    values (rid, coalesce(nullif(btrim(i->>'post'), ''), 'Community Manager-1'), btrim(coalesce(i->>'examVenue', '')), nullif(i->>'examDate', '')::date,
+      btrim(coalesce(i->>'examSerial', '')), app.norm(i->>'name'), app.norm(coalesce(i->>'fatherName', '')), btrim(coalesce(i->>'education', '')),
+      nullif(i->>'dob', '')::date, btrim(coalesce(i->>'ageText', '')), app.norm(coalesce(i->>'homeDistrict', '')), app.norm(coalesce(i->>'homeUpazila', '')),
+      btrim(coalesce(i->>'expCurrent', '')), btrim(coalesce(i->>'expPrevious', '')), btrim(coalesce(i->>'cmTenure', '')), mob, nullif(i->>'examFee', '')::numeric,
+      nullif(i->>'marksWritten', '')::numeric, nullif(i->>'marksViva', '')::numeric, nullif(i->>'marksPhysical', '')::numeric,
+      btrim(coalesce(i->>'remarks', '')), btrim(coalesce(i->>'note', '')), app.actor_label(a), a.user_id, app.actor_label(a))
+    returning * into c;
+  end if;
+  return app.j_candidate(c);
+end $$;
+
+create function public.api_recruit_delete(p_token text, p_id uuid) returns void
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); c app.candidates;
+begin
+  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
+  select * into c from app.candidates where id = p_id;
+  if c.id is null then perform app.fail('Profile not found.'); end if;
+  if not app.recruit_region_ok(a, c.region_id) then perform app.fail('This profile belongs to another Region.'); end if;
+  delete from app.candidates where id = p_id;
 end $$;
 
 -- ---- files (confirmation evaluation forms) ---------------------------------------------------------------------------

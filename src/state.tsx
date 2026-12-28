@@ -17,6 +17,7 @@ export type Route =
   | { page: 'probations' }
   | { page: 'inactive'; tab?: 'trainees' | 'temp' | 'posted' }
   | { page: 'permissions' }
+  | { page: 'recruitment' }
   | { page: 'requests'; kind?: RequestKind }
   | { page: 'admin'; tab: AdminTab };
 
@@ -38,6 +39,7 @@ export function parseHash(h: string): Route {
   if (s === 'inactive-temp') return { page: 'inactive', tab: 'temp' };
   if (s === 'trainees-posted') return { page: 'inactive', tab: 'posted' };
   if (s === 'permissions') return { page: 'permissions' };
+  if (s === 'recruitment') return { page: 'recruitment' };
   if (s === 'requests') return { page: 'requests' };
   const rk = s.match(/^requests-(hire|transfer|resign|remove)$/);
   if (rk) return { page: 'requests', kind: rk[1].toUpperCase() as RequestKind };
@@ -60,6 +62,7 @@ export function toHash(r: Route): string {
     case 'probations': return 'probations';
     case 'inactive': return r.tab === 'temp' ? 'inactive-temp' : r.tab === 'posted' ? 'trainees-posted' : 'inactive';
     case 'permissions': return 'permissions';
+    case 'recruitment': return 'recruitment';
     case 'requests': return r.kind ? `requests-${r.kind.toLowerCase()}` : 'requests';
     case 'admin': return 'admin-' + r.tab;
   }

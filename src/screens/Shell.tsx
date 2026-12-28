@@ -1,3 +1,5 @@
+import { RecruitmentPage } from './RecruitmentPage';
+import { canRecruit } from '../data/types';
 import { useEffect, useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp, type Route } from '../state';
@@ -64,6 +66,7 @@ export function Shell() {
     { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
     { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations' },
     { label: 'Trainees', route: { page: 'inactive', tab: 'trainees' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab !== 'temp' }, // v2.4.14: one national trainee list
+    { label: 'Recruitment', route: { page: 'recruitment' }, show: canRecruit(me), match: (r) => r.page === 'recruitment' }, // v2.4.31
     { label: 'Inactive staff', route: { page: 'inactive', tab: 'temp' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab === 'temp' },
     { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
     { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
@@ -173,6 +176,7 @@ function Page({ route }: { route: Route }) {
   if (route.page === 'probations' && canSeeProbations(model.me)) return <ProbationsPage />;
   if (route.page === 'inactive' && model.me.role !== 'Staff') return <InactivePage key={route.tab ?? ''} initial={route.tab} />;
   if (route.page === 'permissions' && model.me.role === 'Admin') return <PermissionsPage />;
+  if (route.page === 'recruitment' && canRecruit(model.me)) return <RecruitmentPage />;
   if (route.page === 'requests') return <RequestsPage key={route.kind ?? 'all'} kind={route.kind} />;
   if (route.page === 'admin' && r === 'Admin') return <AdminPage tab={route.tab} />;
   if (route.page === 'admin' && r === 'HO') return <AdminPage tab="offices" />;

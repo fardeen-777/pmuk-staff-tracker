@@ -1,6 +1,6 @@
 // Builds the two SQL files from supabase/schema.sql:
 //   supabase/setup.sql       new database: everything + starting data (designation lists, settings, Admin and HO logins)
-//   supabase/update-2.4.30.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
+//   supabase/update-2.4.31.sql  existing database (v2.0 – v2.4.7): adds the new columns/tables, then reloads all functions. Data stays.
 // No real passwords go in these files (the repository is public): HO logins are added with a separate script given to HO HRM.
 //   npx tsx scripts/make-sql.ts
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ select 'PMUK Staff Tracker database is ready. Sign in as admin, then import the 
 writeFileSync('supabase/setup.sql', schema + seed);
 
 const update = `-- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.30 (keeps all data). Works on a v2.0 – v2.4.29 database.
+-- PMUK Staff Tracker — database update to v2.4.31 (keeps all data). Works on a v2.0 – v2.4.30 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -175,6 +175,26 @@ create table if not exists app.office_comments (
 );
 create index if not exists office_comments_office_idx on app.office_comments (office_id);
 create table if not exists app.comment_seen (user_id text not null, office_id text not null, seen_at timestamptz not null default now(), primary key (user_id, office_id));
+-- v2.4.31: Recruitment — candidate profiles (phase 1: profiles only; phase 2 will add actions and appointment letters)
+create table if not exists app.candidates (
+  id uuid primary key default gen_random_uuid(),
+  region_id text not null,
+  post text not null default 'Community Manager-1',
+  exam_venue text not null default '', exam_date date, exam_serial text not null default '',
+  name text not null, father_name text not null default '',
+  education text not null default '',
+  dob date, age_text text not null default '',
+  home_district text not null default '', home_upazila text not null default '',
+  exp_current text not null default '', exp_previous text not null default '', cm_tenure text not null default '',
+  mobile text not null default '', exam_fee numeric,
+  marks_written numeric check (marks_written between 0 and 50), marks_viva numeric check (marks_viva between 0 and 40),
+  marks_physical numeric check (marks_physical between 0 and 10),
+  remarks text not null default '', note text not null default '',
+  status text not null default 'Profile',
+  created_at timestamptz not null default now(), created_by text not null default '', created_by_user text,
+  updated_at timestamptz not null default now(), updated_by text not null default ''
+);
+create index if not exists candidates_region on app.candidates (region_id);
 -- v2.4.24: records hidden by Admin / HO users with the DELETE role (recoverable). kind: REQUEST, TRANSFER, LEAVE, LEAVER (a person on the Resignations / Removed list)
 create table if not exists app.deleted_records (
   kind text not null check (kind in ('REQUEST', 'TRANSFER', 'LEAVE', 'LEAVER')), ref text not null,
@@ -200,7 +220,7 @@ create table if not exists app.notice_reads (user_id text not null, notice_id bi
 do $$
 declare t text;
 begin
-  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records'] loop
+  foreach t in array array['requests', 'notices', 'files', 'perms', 'office_comments', 'deleted_records', 'candidates'] loop
     if not exists (select 1 from pg_trigger where tgname = 'bump' and tgrelid = ('app.' || t)::regclass) then
       execute format('create trigger bump after insert or update or delete on app.%I for each statement execute function app._bump()', t);
     end if;
@@ -232,5 +252,5 @@ ${reload}
 
 select 'Update to v2.4.22 done' as result;
 `;
-writeFileSync('supabase/update-2.4.30.sql', update);
-console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.30.sql', update.length / 1024 | 0, 'KB');
+writeFileSync('supabase/update-2.4.31.sql', update);
+console.log('supabase/setup.sql', (schema.length + seed.length) / 1024 | 0, 'KB; supabase/update-2.4.31.sql', update.length / 1024 | 0, 'KB');

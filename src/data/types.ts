@@ -339,3 +339,15 @@ export const ROLE_LABEL: Record<Role, string> = {
   HRA: 'HR&Admin',
   Staff: 'No login',
 };
+
+/** v2.4.31 Recruitment — a candidate profile (fields of the CM-1 / ABM (Loan) exam result sheet). */
+export interface Candidate {
+  id: string; regionId: string; post: string; examVenue: string; examDate: string | null; examSerial: string;
+  name: string; fatherName: string; education: string; dob: string | null; ageText: string;
+  homeDistrict: string; homeUpazila: string; expCurrent: string; expPrevious: string; cmTenure: string;
+  mobile: string; examFee: number | null; marksWritten: number | null; marksViva: number | null; marksPhysical: number | null;
+  remarks: string; note: string; status: string; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string;
+}
+export const RECRUIT_POSTS = ['Community Manager-1', 'Assistant Branch Manager (Loan)'];
+/** Recruitment: HO HRM, the Hiring admin, HR&Admin (own Region). */
+export const canRecruit = (me: { role: string; hoRoles?: HoRole[] }) => me.role === 'Admin' || me.role === 'HRA' || (me.role === 'HO' && !!me.hoRoles?.includes('HIRING'));

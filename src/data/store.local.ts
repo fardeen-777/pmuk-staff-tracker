@@ -7,7 +7,7 @@
 
 import type {
   Activity, ActionType, Actor, Area, Change, Designation, Employment, FileRec, HoRole, OfficeComment, PermRow, Leave, LeaveCategory, LeaveType, Notice, Office, Program, Region,
-  Resignation, Role, Settings, Staff, StaffRequest, Transfer, User, DeletedKind, DeletedRec } from './types';
+  Resignation, Role, Settings, Staff, StaffRequest, Transfer, User, Candidate, DeletedKind, DeletedRec } from './types';
 import { OFFICE_LEVEL, ROLE_LABEL } from './types';
 import { ALL_STORES, openBackend, type Backend, type StoreName, type TxApi } from './backend';
 import { buildDemoSeed } from './seed';
@@ -942,6 +942,9 @@ export interface ExtendInput { staffRef: string; months: number; reason: string 
 export async function rejoinStaff(_i: RejoinInput): Promise<ActResult> { throw new Error(DB_ONLY_MSG); }
 export async function deleteRecord(_k: DeletedKind, _r: string, _n: string): Promise<void> { void _k; void _r; void _n; throw new Error(DB_ONLY_MSG); }
 export async function restoreRecord(_k: DeletedKind, _r: string): Promise<void> { void _k; void _r; throw new Error(DB_ONLY_MSG); }
+export async function recruitList(): Promise<Candidate[]> { throw new Error(DB_ONLY_MSG); }
+export async function recruitSave(_c: Partial<Candidate>): Promise<Candidate> { void _c; throw new Error(DB_ONLY_MSG); }
+export async function recruitDelete(_id: string): Promise<void> { void _id; throw new Error(DB_ONLY_MSG); }
 export async function askUndo(_id: string, _n: string): Promise<ActResult> { void _id; void _n; throw new Error(DB_ONLY_MSG); }
 export async function postTrainee(_i: PostingInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
 export async function extendTraining(_i: ExtendInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }

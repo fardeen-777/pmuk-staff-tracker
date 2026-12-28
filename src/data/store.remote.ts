@@ -5,7 +5,7 @@
 // Live updates: the page asks the database every 15 seconds whether anything changed.
 // ============================================================================
 
-import type { Activity, Actor, Area, DeletedKind, DeletedRec, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
+import type { Activity, Actor, Area, Candidate, DeletedKind, DeletedRec, Designation, FileRec, Leave, Notice, Office, OfficeComment, PermRow, Region, Role, Settings, Staff, StaffRequest, Transfer } from './types';
 import { StoreError, type ActResult, type ActivityFilter, type ImportResult, type LeaveInput, type LoginListRow, type ManualUserInput, type Model,
   type RejoinInput, type PostingInput, type ExtendInput, type RemoveInput, type ResignInput, type SearchResult, type StaffInput, type StoreEvent, type TransferInput, type UserRow } from './store.local';
 import type { ImportPlan } from './importer';
@@ -372,6 +372,17 @@ export async function deleteRecord(kind: DeletedKind, ref: string, note: string)
 }
 export async function restoreRecord(kind: DeletedKind, ref: string): Promise<void> {
   await act('api_record_restore', { p_kind: kind, p_ref: ref });
+}
+
+// ---------------------------------------------------------------- recruitment (v2.4.31)
+export async function recruitList(): Promise<Candidate[]> {
+  return (await act('api_recruit_list', {})) as Candidate[];
+}
+export async function recruitSave(c: Partial<Candidate> & Record<string, unknown>): Promise<Candidate> {
+  return (await act('api_recruit_save', { p_input: c })) as Candidate;
+}
+export async function recruitDelete(id: string): Promise<void> {
+  await act('api_recruit_delete', { p_id: id });
 }
 
 // ---------------------------------------------------------------- trainees (v2.4.22)
