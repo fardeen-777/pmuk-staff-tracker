@@ -7,6 +7,7 @@ import { Field, Modal, Notice } from './ui';
 import { OfficeSelect } from './StaffDialogs';
 import { isTrainee, needsProgram } from '../data/designations';
 import { OFFICE_LEVEL, PROGRAMS, type Staff } from '../data/types';
+import { canStartHire } from '../data/scope';
 import { fmtDate, todayYmd } from '../lib/util';
 
 /** Same as Postgres `date + interval 'N months'`: 31 Jan + 1 month = 28 Feb. */
@@ -116,6 +117,55 @@ export function ExtendDialog({ staff, times, onClose }: { staff: Staff; times: n
         {end && <Notice kind="info">Training ends {fmtDate(end)} → <span className="font-semibold">{fmtDate(next)}</span>. An open confirmation is closed and opens again 15 days before the new end.</Notice>}
         {!end && <p className="text-xs text-danger">{err}</p>}
         {!direct && <Notice kind="info">This needs approval by the Confirmation admin and HO HRM.</Notice>}
+      </div>
+    </Modal>
+  );
+}
+
+/** v2.4.30: add a new trainee from the Trainees tab. Goes through the new-hire chain (HO HRM: at once). */
+export function AddTraineeDialog({ onClose }: { onClose: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const me = model.me;
+  const targets = useMemo(() => [...model.allOfficeById.values()].filter((o) => o.isActive && o.type === 'Branch' && canStartHire(me, o)), [model.allOfficeById, me]);
+  const [name, setName] = useState('');
+  const [sid, setSid] = useState('');
+  const [office, setOffice] = useState('');
+  const [from, setFrom] = useState(todayYmd());
+  const [to, setTo] = useState(addMonthsYmd(todayYmd(), 3));
+  const [toTouched, setToTouched] = useState(false);
+  const [remarks, setRemarks] = useState('');
+  const o = model.allOfficeById.get(office);
+  const err = !name.trim() ? 'Write the name.' : !office ? 'Choose the branch of the first posting.' : !from ? 'Choose the training start date.'
+    : !to ? 'Choose the training end date.' : to <= from ? 'The training must end after it starts.' : '';
+  const go = async () => {
+    const staffId = sid.trim() || 'Missing ID';
+    if (await act(() => store.addStaff(office, { staffId, name: name.trim(), designation: 'Trainee', program: '', remarks: remarks.trim(), dob: '',
+        joinedOn: from, employment: 'Trainee', trainingStart: from, trainingEnd: to } as never),
+      (res) => res.applied ? `${name.trim()} added as a trainee at ${model.label(o)}.` : `${name.trim()} sent for validation as a new trainee (HR&Admin, the Hiring admin and HO HRM).`)) onClose();
+  };
+  return (
+    <Modal title="Add a new trainee" onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!!err} onClick={go}>{me.role === 'Admin' ? 'Add trainee' : 'Send for approval'}</button></>}>
+      <div className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-[1fr_11rem]">
+          <Field label="Name" htmlFor="at-name"><input id="at-name" className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
+          <Field label="Staff ID (if any)" htmlFor="at-id" hint="Empty = “Missing ID”"><input id="at-id" className="input font-mono" value={sid} onChange={(e) => setSid(e.target.value)} /></Field>
+        </div>
+        <Field label="First posting (branch)" htmlFor="at-office" hint="Type to narrow.">
+          <OfficeSelect id="at-office" value={office} onChange={setOffice} offices={targets} />
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Training from" htmlFor="at-from" hint={from ? fmtDate(from) : undefined}>
+            <input id="at-from" type="date" className="input" value={from} onChange={(e) => { setFrom(e.target.value); if (!toTouched && e.target.value) setTo(addMonthsYmd(e.target.value, 3)); }} />
+          </Field>
+          <Field label="Training to" htmlFor="at-to" hint={to ? `${fmtDate(to)}${toTouched ? '' : ' · 3 months, change if needed'}` : undefined}>
+            <input id="at-to" type="date" className="input" value={to} onChange={(e) => { setTo(e.target.value); setToTouched(true); }} />
+          </Field>
+        </div>
+        <Field label="Remarks (optional)" htmlFor="at-rem"><input id="at-rem" className="input" value={remarks} onChange={(e) => setRemarks(e.target.value)} /></Field>
+        {err && (name || office) && <p className="text-xs text-danger">{err}</p>}
+        {me.role !== 'Admin' && <Notice kind="info">A new trainee is validated like a new hire: HR&Admin of the Region, the Hiring admin and HO HRM.</Notice>}
       </div>
     </Modal>
   );

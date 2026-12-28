@@ -1263,6 +1263,7 @@ create function app.check_staff_id(p_id text, p_except uuid) returns void langua
 declare d app.staff; dofc text;
 begin
   if btrim(coalesce(p_id, '')) = '' then perform app.fail('Staff ID is required.'); end if;
+  if lower(btrim(p_id)) = 'missing id' then return; end if;  -- v2.4.30: trainees without an ID yet
   select * into d from app.staff where staff_id = p_id and status = 'Active' and id <> p_except limit 1;
   if d.id is not null then
     select app.label(x) into dofc from app.offices x where x.id = d.office_id;
@@ -1437,13 +1438,13 @@ begin
   if not app.can_start(a, o, 'HIRE') then perform app.fail(case when not o.is_active then 'This office is deactivated.' else app.start_rule('HIRE') end); end if;
   v := app.validate_staff(o, p_input, null);
   if v->>'joinedOn' = '' then perform app.fail('The joining date is required for a new hire.'); end if;
-  select * into d from app.staff where staff_id = v->>'staffId' order by (status = 'Active') desc limit 1;
+  select * into d from app.staff where staff_id = v->>'staffId' and lower(v->>'staffId') <> 'missing id' order by (status = 'Active') desc limit 1;
   if d.id is not null then
     select app.label(x) into dofc from app.offices x where x.id = d.office_id;
     perform app.fail('Staff ID ' || (v->>'staffId') || ' already belongs to ' || d.name || ' (' || d.designation || ', ' || dofc || ')'
       || case when d.status <> 'Active' then ', who left on ' || app.fmt_date(d.removed_on) else '' end || '. Enter the correct Staff ID.');
   end if;
-  if exists (select 1 from app.requests q where q.kind = 'HIRE' and q.status = 'Pending' and q.staff_id = v->>'staffId') then
+  if lower(v->>'staffId') <> 'missing id' and exists (select 1 from app.requests q where q.kind = 'HIRE' and q.status = 'Pending' and q.staff_id = v->>'staffId') then
     perform app.fail('Staff ID ' || (v->>'staffId') || ' is already waiting as a new hire. Enter the correct Staff ID.');
   end if;
   if a.role = 'Admin' then
@@ -1625,7 +1626,7 @@ declare o app.offices; t app.offices; cur app.staff; s app.staff; tr app.transfe
 begin
   select * into o from app.offices where id = r.office_id;
   if r.kind = 'HIRE' then
-    select * into d from app.staff where staff_id = r.staff_id order by (status = 'Active') desc limit 1;
+    select * into d from app.staff where staff_id = r.staff_id and lower(r.staff_id) <> 'missing id' order by (status = 'Active') desc limit 1;
     if d.id is not null then
       select app.label(x) into dofc from app.offices x where x.id = d.office_id;
       perform app.fail('Staff ID ' || r.staff_id || ' now belongs to ' || d.name || ' (' || dofc || '). Reject this request and ask for the correct Staff ID.');

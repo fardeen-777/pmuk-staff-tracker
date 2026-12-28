@@ -11,7 +11,8 @@ import { RejoinDialog, RequestDecision } from '../components/StaffDialogs';
 import { isHeadOffice } from '../data/scope';
 import { isTrainee } from '../data/designations';
 import { isGeneralHo, isOnHold, type Staff, type StaffRequest } from '../data/types';
-import { ExtendDialog, PostingDialog } from '../components/TraineeDialogs';
+import { AddTraineeDialog, ExtendDialog, PostingDialog } from '../components/TraineeDialogs';
+import { canStartHire } from '../data/scope';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { extensionCounts, probationRemark } from '../lib/requests';
 import { downloadXlsx, fileStamp } from '../lib/excel';
@@ -23,12 +24,17 @@ export function InactivePage({ initial }: { initial?: Tab }) {
   const { model, nav } = useApp();
   const tab: Tab = initial ?? 'trainees';
   const setTab = (t: Tab) => nav({ page: 'inactive', tab: t });
+  // v2.4.30: Add new trainee — anyone who may start a new hire at some branch (HO HRM, Hiring admin, HR&Admin)
+  const [adding, setAdding] = useState(false);
+  const canAddTrainee = useMemo(() => [...model.allOfficeById.values()].some((o) => o.type === 'Branch' && canStartHire(model.me, o)), [model.allOfficeById, model.me]);
   const posted = model.requests.filter((r) => r.kind === 'POSTING' && (r.status === 'Approved' || r.status === 'Scheduled')).length;
   const trainees = model.staff.filter((s) => s.status === 'Active' && isTrainee(s)).length;
   const temps = model.staff.filter((s) => s.status === 'Removed' && isOnHold(s)).length;
   return (
     <>
-      <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily or are suspended, until they rejoin." />
+      <PageHead title="Inactive staff" sub="People who are not counted in total staff: trainees until they are confirmed, and staff who resigned temporarily or are suspended, until they rejoin."
+        actions={canAddTrainee && tab === 'trainees' ? <button className="btn btn-primary" onClick={() => setAdding(true)}><Icon name="plus" /> Add new trainee</button> : undefined} />
+      {adding && <AddTraineeDialog onClose={() => setAdding(false)} />}
       <Tabs value={tab} onChange={setTab} items={[
         { value: 'trainees', label: <>Trainees <span className="num text-muted">({trainees})</span></> },
         { value: 'posted', label: <>Posted <span className="num text-muted">({posted})</span></> },
