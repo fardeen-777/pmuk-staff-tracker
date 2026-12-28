@@ -381,6 +381,9 @@ export async function recruitList(): Promise<Candidate[]> {
 export async function recruitSave(c: Partial<Candidate> & Record<string, unknown>): Promise<Candidate> {
   return (await act('api_recruit_save', { p_input: c })) as Candidate;
 }
+export async function recruitImport(rows: Record<string, string>[]): Promise<{ added: number; skipped: number; failed: { row: number; name: string; error: string }[] }> {
+  return (await act('api_recruit_import', { p_rows: rows })) as { added: number; skipped: number; failed: { row: number; name: string; error: string }[] };
+}
 export async function recruitDelete(id: string): Promise<void> {
   await act('api_recruit_delete', { p_id: id });
 }

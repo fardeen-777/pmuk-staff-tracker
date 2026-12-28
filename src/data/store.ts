@@ -53,6 +53,7 @@ export const askUndo = fwd('askUndo');
 export const recruitList = fwd('recruitList');
 export const recruitSave = fwd('recruitSave');
 export const recruitDelete = fwd('recruitDelete');
+export const recruitImport = fwd('recruitImport');
 export const deleteRecord = fwd('deleteRecord');
 export const restoreRecord = fwd('restoreRecord');
 export const extendTraining = fwd('extendTraining');

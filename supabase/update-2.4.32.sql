@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- PMUK Staff Tracker — database update to v2.4.31 (keeps all data). Works on a v2.0 – v2.4.30 database.
+-- PMUK Staff Tracker — database update to v2.4.32 (keeps all data). Works on a v2.0 – v2.4.31 database.
 -- Supabase → SQL Editor → New query → paste everything → Run. Safe to run more than once.
 -- v2.1: HO Users, password records for the login list.
 -- v2.2: requests with validation (new hires, transfers, resignations, removals), notifications, undo.
@@ -2265,13 +2265,10 @@ begin
     from app.candidates c where app.recruit_region_ok(a, c.region_id)), '[]');
 end $$;
 
-/** Create (no id) or update (id) a candidate profile. */
-create function public.api_recruit_save(p_token text, p_input jsonb) returns jsonb
-language plpgsql security definer set search_path = app, public as $$
-declare a app.actor := app.actor(p_token); c app.candidates; i jsonb := coalesce(p_input, '{}'); rid text := coalesce(i->>'regionId', ''); mob text;
-  num numeric; k text;
+/** Create (no id) or update (id) a candidate profile — the shared checks for one profile. */
+create function app.recruit_upsert(a app.actor, p_input jsonb) returns app.candidates language plpgsql as $$
+declare c app.candidates; i jsonb := coalesce(p_input, '{}'); rid text := coalesce(i->>'regionId', ''); mob text; k text;
 begin
-  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
   if a.role = 'HRA' and a.region_id is not null then rid := a.region_id; end if;
   if not exists (select 1 from app.regions where id = rid) then perform app.fail('Choose the Region.'); end if;
   if btrim(coalesce(i->>'name', '')) = '' then perform app.fail('Write the candidate''s name.'); end if;
@@ -2313,7 +2310,46 @@ begin
       btrim(coalesce(i->>'remarks', '')), btrim(coalesce(i->>'note', '')), app.actor_label(a), a.user_id, app.actor_label(a))
     returning * into c;
   end if;
-  return app.j_candidate(c);
+  return c;
+end $$;
+
+create function public.api_recruit_save(p_token text, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token);
+begin
+  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
+  return app.j_candidate(app.recruit_upsert(a, p_input));
+end $$;
+
+/** v2.4.32: bulk add from an uploaded file. Each row is checked on its own; a bad row is reported, the rest are added.
+    A row already on the site (same Region and name, and the same exam date + serial or the same mobile) is skipped. */
+create function public.api_recruit_import(p_token text, p_rows jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r jsonb; n int := 0; added int := 0; skipped int := 0; failed jsonb := '[]'; rid text; nm text; mob text;
+begin
+  if not app.can_recruit(a) then perform app.fail('Recruitment is for HO HRM, the Hiring admin and HR&Admin.'); end if;
+  if jsonb_typeof(p_rows) <> 'array' then perform app.fail('Nothing to add.'); end if;
+  if jsonb_array_length(p_rows) > 3000 then perform app.fail('At most 3,000 profiles in one file.'); end if;
+  for r in select * from jsonb_array_elements(p_rows) loop
+    n := n + 1;
+    r := r - 'id';
+    rid := case when a.role = 'HRA' and a.region_id is not null then a.region_id else coalesce(r->>'regionId', '') end;
+    nm := app.norm(coalesce(r->>'name', ''));
+    mob := regexp_replace(coalesce(r->>'mobile', ''), '\D', '', 'g');
+    if nm <> '' and exists (select 1 from app.candidates c where c.region_id = rid and lower(c.name) = lower(nm)
+         and ((c.exam_date is not distinct from nullif(r->>'examDate', '')::date and c.exam_serial = btrim(coalesce(r->>'examSerial', '')))
+              or (mob <> '' and right(c.mobile, 10) = right(mob, 10)))) then
+      skipped := skipped + 1; continue;
+    end if;
+    begin
+      perform app.recruit_upsert(a, r);
+      added := added + 1;
+    exception when others then
+      failed := failed || jsonb_build_object('row', n, 'name', nm, 'error', sqlerrm);
+    end;
+  end loop;
+  if added > 0 then perform app.log(a, 'EDIT', null, null, '[]', 'Recruitment: ' || added || ' profile(s) added from a file' || case when skipped > 0 then ', ' || skipped || ' already there' else '' end || '.'); end if;
+  return jsonb_build_object('added', added, 'skipped', skipped, 'failed', failed);
 end $$;
 
 create function public.api_recruit_delete(p_token text, p_id uuid) returns void

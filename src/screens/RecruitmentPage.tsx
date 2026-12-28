@@ -8,6 +8,7 @@ import { Field, Icon, Modal, Notice, PageHead } from '../components/ui';
 import { RECRUIT_POSTS, type Candidate } from '../data/types';
 import { cls, fmtDate, todayYmd } from '../lib/util';
 import { downloadXlsx } from '../lib/excel';
+import { FIELD_LABEL, parseWorkbook, regionMatcher, toProfiles, type ColumnMap, type FieldKey, type ParsedSheet } from '../lib/recruitImport';
 
 /** Age in whole years and months on a date (the exam date, else today). */
 export function ageOn(dob: string | null, on?: string | null): { y: number; m: number } | null {
@@ -56,6 +57,15 @@ export function RecruitmentPage() {
       && (!t || `${c.name} ${c.fatherName} ${c.mobile} ${c.examSerial} ${c.homeDistrict} ${c.homeUpazila}`.toLowerCase().includes(t)));
   }, [list, q, region, post, exam]);
 
+  const [importing, setImporting] = useState<{ file: string; p: ParsedSheet } | null>(null);
+  const openFile = async (f: File) => {
+    try {
+      const p = parseWorkbook(await f.arrayBuffer());
+      if (!p) { setErr(`“${f.name}”: no header row with a candidate name column was found.`); return; }
+      if (!p.rows.length) { setErr(`“${f.name}”: the header was found but there are no names under it.`); return; }
+      setErr(''); setImporting({ file: f.name, p });
+    } catch (e) { setErr(`“${f.name}” could not be read: ${(e as Error).message}`); }
+  };
   const exportXlsx = () => act(async () => {
     await downloadXlsx(`PMUK_Recruitment_Profiles_${todayYmd()}.xlsx`, [{
       name: 'CM List',
@@ -77,6 +87,9 @@ export function RecruitmentPage() {
       <PageHead title="Recruitment" sub="Candidate profiles for CM-1 / ABM (Loan) recruitment — the fields of the exam result sheet. Appointment letters come in phase 2."
         actions={<>
           <button className="btn" onClick={exportXlsx} disabled={!rows.length}><Icon name="download" /> Excel</button>
+          <label className="btn cursor-pointer"><Icon name="upload" /> Upload Excel
+            <input type="file" accept=".xlsx,.xls,.xlsm,.csv" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) openFile(f); }} />
+          </label>
           <button className="btn btn-primary" onClick={() => setEditing('new')}><Icon name="plus" /> New profile</button>
         </>} />
       <div className="panel mb-3 grid grid-cols-2 gap-2 p-3 sm:grid-cols-5">
@@ -145,6 +158,7 @@ export function RecruitmentPage() {
           </tbody>
         </table>
       </div>
+      {importing && <ImportDialog file={importing.file} p={importing.p} onClose={() => setImporting(null)} onDone={load} />}
       {editing && <ProfileDialog c={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={load} />}
       {deleting && (
         <Modal title="Delete profile" onClose={() => setDeleting(null)}
@@ -251,6 +265,108 @@ function ProfileDialog({ c, onClose, onSaved }: { c: Candidate | null; onClose: 
           <Field label="Note" htmlFor="rp-note"><textarea id="rp-note" className={ta} value={v.note} onChange={set('note')} /></Field>
         </div>
         {err && (v.name || v.mobile || v.marksWritten) && <p className="text-xs text-danger">{err}</p>}
+      </div>
+    </Modal>
+  );
+}
+
+/** v2.4.32: bulk add from any Excel layout — check the column mapping, set what the file leaves out, add. */
+function ImportDialog({ file, p, onClose, onDone }: { file: string; p: ParsedSheet; onClose: () => void; onDone: () => void }) {
+  const { model } = useApp();
+  const act = useAction();
+  const me = model.me;
+  const hra = me.role === 'HRA' && !!me.regionId;
+  const match = useMemo(() => regionMatcher(model.regions), [model.regions]);
+  const [cols, setCols] = useState<ColumnMap[]>(p.columns);
+  const [regionId, setRegionId] = useState(hra ? me.regionId! : match(`${p.meta.examVenue} ${p.meta.titleText}`));
+  const [post, setPost] = useState(p.meta.post);
+  const [venue, setVenue] = useState(p.meta.examVenue);
+  const [examDate, setExamDate] = useState(p.meta.examDate);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ added: number; skipped: number; failed: { row: number; name: string; error: string }[] } | null>(null);
+  const profiles = useMemo(() => toProfiles(p, cols, { regionId, post, examVenue: venue, examDate }, match), [p, cols, regionId, post, venue, examDate, match]);
+  const hasRegionCol = cols.some((c) => c.field === 'region');
+  const missingRegion = !regionId && profiles.some((r) => !r.regionId);
+  const setField = (col: number, f: FieldKey | 'skip') => setCols((x) => x.map((c) => (c.col === col ? { ...c, field: f } : c)));
+  const go = async () => {
+    setBusy(true);
+    const total = { added: 0, skipped: 0, failed: [] as { row: number; name: string; error: string }[] };
+    const ok = await act(async () => {
+      for (let i = 0; i < profiles.length; i += 300) {
+        const r = await store.recruitImport(profiles.slice(i, i + 300));
+        total.added += r.added; total.skipped += r.skipped; total.failed.push(...r.failed.map((f) => ({ ...f, row: f.row + i })));
+      }
+    }, () => `${total.added} profile${total.added === 1 ? '' : 's'} added.`);
+    setBusy(false);
+    if (ok) { setResult(total); onDone(); }
+  };
+  const fields = Object.keys(FIELD_LABEL) as (FieldKey | 'skip')[];
+  if (result) return (
+    <Modal title="Upload finished" onClose={onClose} footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
+      <div className="space-y-2 text-sm">
+        <p><span className="font-semibold">{result.added}</span> added · <span className="font-semibold">{result.skipped}</span> already on the site (skipped) · <span className={cls('font-semibold', result.failed.length > 0 && 'text-danger')}>{result.failed.length}</span> not added</p>
+        {result.failed.length > 0 && <div className="max-h-64 overflow-auto rounded border border-line p-2 text-xs">
+          {result.failed.map((f) => <div key={f.row}>Row {f.row}{f.name ? ` — ${f.name}` : ''}: {f.error}</div>)}
+        </div>}
+      </div>
+    </Modal>
+  );
+  return (
+    <Modal wide title={`Upload — ${file}`} onClose={onClose}
+      footer={<><button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" disabled={busy || !profiles.length || missingRegion} onClick={go}>{busy ? 'Adding…' : `Add ${profiles.length} profile${profiles.length === 1 ? '' : 's'}`}</button></>}>
+      <div className="space-y-4 text-sm">
+        <p className="text-muted">Sheet “{p.sheet}”, headings on row {p.headerRow + 1}: <span className="font-semibold text-ink">{profiles.length}</span> people found.
+          {cols.some((c) => c.bijoy) && ' Bijoy (SutonnyMJ) text is turned into Unicode Bangla.'} Someone already on the site (same name, and the same exam date and serial or the same mobile) is skipped.</p>
+        <fieldset className="grid gap-3 sm:grid-cols-4">
+          <legend className="label mb-1">For everyone in this file {hasRegionCol ? '(the file’s own Region column wins)' : ''}</legend>
+          <Field label="Region" htmlFor="im-region">
+            <select id="im-region" className={cls('input', missingRegion && 'border-danger')} value={regionId} onChange={(e) => setRegionId(e.target.value)} disabled={hra}>
+              <option value="">Choose…</option>
+              {model.regions.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Post" htmlFor="im-post"><select id="im-post" className="input" value={post} onChange={(e) => setPost(e.target.value)}>{RECRUIT_POSTS.map((x) => <option key={x}>{x}</option>)}</select></Field>
+          <Field label="Exam venue" htmlFor="im-venue"><input id="im-venue" className="input" value={venue} onChange={(e) => setVenue(e.target.value)} /></Field>
+          <Field label="Exam date" htmlFor="im-date" hint={examDate ? fmtDate(examDate) : undefined}><input id="im-date" type="date" className="input" value={examDate} onChange={(e) => setExamDate(e.target.value)} /></Field>
+        </fieldset>
+        <div>
+          <div className="label mb-1">Columns — check what each one is used for</div>
+          <div className="tbl-wrap max-h-64 rounded border border-line">
+            <table className="tbl">
+              <thead><tr><th>Column in the file</th><th>Used as</th><th>Example (as it will be saved)</th></tr></thead>
+              <tbody>
+                {cols.filter((c) => c.label || c.sample).map((c) => (
+                  <tr key={c.col}>
+                    <td className="min-w-[12rem] text-[13px]">{c.label || <span className="text-muted">(no heading)</span>}</td>
+                    <td><select className="input py-1" value={c.field} onChange={(e) => setField(c.col, e.target.value as FieldKey | 'skip')}>
+                      {fields.map((f) => <option key={f} value={f}>{FIELD_LABEL[f]}</option>)}
+                    </select></td>
+                    <td className="max-w-[22rem] truncate text-[12px] text-muted" title={c.sample}>{c.sample}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div className="label mb-1">First people</div>
+          <div className="tbl-wrap rounded border border-line">
+            <table className="tbl">
+              <thead><tr><th>Serial</th><th>Name</th><th>Father</th><th>Home</th><th>Mobile</th><th>Age</th><th className="text-right">Marks</th></tr></thead>
+              <tbody>
+                {profiles.slice(0, 5).map((r, i) => (
+                  <tr key={i}>
+                    <td>{r.examSerial}</td><td>{r.name}</td><td>{r.fatherName}</td><td>{[r.homeUpazila, r.homeDistrict].filter(Boolean).join(', ')}</td>
+                    <td className="num">{r.mobile}</td><td>{r.dob ? ageLabel({ dob: r.dob, examDate: r.examDate || null, ageText: '' }) : r.ageText}</td>
+                    <td className="num text-right">{[r.marksWritten, r.marksViva, r.marksPhysical].filter(Boolean).join(' + ') || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {missingRegion && <p className="text-xs text-danger">Choose the Region.</p>}
       </div>
     </Modal>
   );

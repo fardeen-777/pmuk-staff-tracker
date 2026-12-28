@@ -944,6 +944,7 @@ export async function deleteRecord(_k: DeletedKind, _r: string, _n: string): Pro
 export async function restoreRecord(_k: DeletedKind, _r: string): Promise<void> { void _k; void _r; throw new Error(DB_ONLY_MSG); }
 export async function recruitList(): Promise<Candidate[]> { throw new Error(DB_ONLY_MSG); }
 export async function recruitSave(_c: Partial<Candidate>): Promise<Candidate> { void _c; throw new Error(DB_ONLY_MSG); }
+export async function recruitImport(_r: Record<string, string>[]): Promise<{ added: number; skipped: number; failed: { row: number; name: string; error: string }[] }> { void _r; throw new Error(DB_ONLY_MSG); }
 export async function recruitDelete(_id: string): Promise<void> { void _id; throw new Error(DB_ONLY_MSG); }
 export async function askUndo(_id: string, _n: string): Promise<ActResult> { void _id; void _n; throw new Error(DB_ONLY_MSG); }
 export async function postTrainee(_i: PostingInput): Promise<ActResult> { void _i; throw new Error(DB_ONLY_MSG); }
