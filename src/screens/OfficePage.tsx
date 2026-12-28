@@ -1,3 +1,4 @@
+import { isAccounts } from '../lib/stats';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as store from '../data/store';
 import { useAction, useApp } from '../state';
@@ -685,7 +686,7 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
         <div className={cls('grid gap-3', needP && 'sm:grid-cols-[1fr_9rem]')}>
           <Field label={S.designation} htmlFor="f-desig" error={touched && errs.designation}>
             <select id="f-desig" className="input" value={v.designation}
-              onChange={(e) => { const d = e.target.value; setV((x) => ({ ...x, designation: d, ...(isTrainee(d) ? { employment: 'Trainee' as Employment, probationMonths: null } : x.employment === 'Trainee' ? { employment: '' as Employment | '' } : {}) })); }}>
+              onChange={(e) => { const d = e.target.value; setV((x) => ({ ...x, designation: d, ...(isAccounts(d) && !x.program ? { program: 'UNITED' as Program } : {}), ...(isTrainee(d) ? { employment: 'Trainee' as Employment, probationMonths: null } : x.employment === 'Trainee' ? { employment: '' as Employment | '' } : {}) })); }}>
               <option value="">Choose…</option>
               {options.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>
