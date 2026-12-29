@@ -434,15 +434,21 @@ export function RejoinDialog({ staff, onClose }: { staff: Staff; onClose: () => 
 
 // ------------------------------------------------------------------ requests: approve / reject / cancel / undo
 export type DecisionMode = 'approve' | 'reject' | 'cancel' | 'undo';
+const suggestedDate = (r: StaffRequest): string | undefined =>
+  (r.kind === 'TRANSFER' || r.kind === 'POSTING' ? r.payload.effectiveDate : r.payload.effectiveOn || r.payload.suggestedOn) || undefined;
+/** The date a validation uses unless HO HRM changes it: the one in the request, else today (never before the application). */
+export const defaultDecisionDate = (r: StaffRequest): string =>
+  suggestedDate(r) || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd());
+export const decisionNeedsDate = (r: StaffRequest) => r.kind === 'RESIGN' || r.kind === 'TRANSFER' || r.kind === 'POSTING';
 export function RequestDecision({ r, mode, onClose, undoLabel }: { r: StaffRequest; mode: DecisionMode; onClose: () => void; undoLabel?: string }) {
   const act = useAction();
   const { model } = useApp();
   const admin = model.me.role === 'Admin';
   const [note, setNote] = useState('');
-  const suggested = r.kind === 'TRANSFER' || r.kind === 'POSTING' ? r.payload.effectiveDate : r.payload.effectiveOn || r.payload.suggestedOn;
-  const [date, setDate] = useState(suggested || (todayYmd() < (r.payload.appliedOn ?? '') ? r.payload.appliedOn! : todayYmd()));
+  const suggested = suggestedDate(r);
+  const [date, setDate] = useState(defaultDecisionDate(r));
   const [busy, setBusy] = useState(false);
-  const needsDate = admin && mode === 'approve' && (r.kind === 'RESIGN' || r.kind === 'TRANSFER' || r.kind === 'POSTING');
+  const needsDate = admin && mode === 'approve' && decisionNeedsDate(r);
   // v2.4: confirming a trainee — HO HRM picks the new designation (and PME / PMF where it needs one)
   const office = model.allOfficeById.get(r.officeId);
   const trainee = admin && mode === 'approve' && r.kind === 'CONFIRM' && isTrainee(r.designation);
@@ -529,6 +535,131 @@ export function RequestDecision({ r, mode, onClose, undoLabel }: { r: StaffReque
         {mode !== 'undo' && (
           <Field label={mode === 'reject' ? 'Why? (required)' : 'Note (optional)'} htmlFor="rq-note">
             <input id="rq-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ v2.4.33: one decision on many requests
+/** Approve, reject, cancel or undo every ticked request, one after another; failures are listed, the rest go through. */
+export function BulkDecision({ rs, mode, onClose }: { rs: StaffRequest[]; mode: DecisionMode; onClose: () => void }) {
+  const { model, toast } = useApp();
+  const admin = model.me.role === 'Admin';
+  const [note, setNote] = useState('');
+  const [next, setNext] = useState({ designation: '', program: '' });
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(0);
+  const [failed, setFailed] = useState<{ r: StaffRequest; error: string }[] | null>(null);
+
+  const trainees = admin && mode === 'approve' ? rs.filter((r) => r.kind === 'CONFIRM' && isTrainee(r.designation)) : [];
+  const nextOpts = useMemo(() => {
+    if (!trainees.length) return [];
+    const levels = new Set(trainees.map((r) => { const o = model.allOfficeById.get(r.officeId); return o ? OFFICE_LEVEL[o.type] : ''; }));
+    return model.designations.filter((d) => levels.size === 1 && levels.has(d.level) && !d.retired && !isTrainee(d.name)).sort((a, z) => a.order - z.order);
+  }, [trainees.length, model]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nextNeedsProgram = !!next.designation && needsProgram(next.designation, model.designations);
+  const nextErr = trainees.length > 0 && (!nextOpts.length ? 'These trainees are at different office levels: confirm them in separate groups.'
+    : !next.designation ? 'Choose the new designation for the trainees.' : nextNeedsProgram && !next.program ? 'Choose PME or PMF.' : '');
+  const dated = admin && mode === 'approve' ? rs.filter(decisionNeedsDate) : [];
+  const noForm = mode === 'approve' ? rs.filter((r) => r.kind === 'CONFIRM' && !model.files.some((f) => f.requestId === r.id && f.kind === 'FILLED')).length : 0;
+  const title = { approve: admin ? 'Validate' : 'Approve', reject: 'Reject', cancel: 'Cancel', undo: 'Undo' }[mode];
+
+  const go = async () => {
+    setBusy(true);
+    setDone(0);
+    const bad: { r: StaffRequest; error: string }[] = [];
+    await store.quietly(async () => {
+      for (const r of rs) {
+        try {
+          if (mode === 'approve') {
+            const t = trainees.includes(r);
+            await store.actOnRequest(r.id, true, note, admin && decisionNeedsDate(r) ? defaultDecisionDate(r) : undefined, false,
+              t ? { designation: next.designation, program: nextNeedsProgram ? next.program : '' } : undefined);
+          } else if (mode === 'reject') await store.actOnRequest(r.id, false, note);
+          else if (mode === 'cancel') await store.cancelRequest(r.id, note);
+          else await store.undoRequest(r.id);
+        } catch (e) {
+          bad.push({ r, error: (e as Error).message || 'Something went wrong.' });
+        }
+        setDone((n) => n + 1);
+      }
+    });
+    setBusy(false);
+    const ok = rs.length - bad.length;
+    const verb = { approve: admin ? 'validated' : 'approved', reject: 'rejected', cancel: 'cancelled', undo: 'undone' }[mode];
+    if (ok) toast(`${ok} request${ok === 1 ? '' : 's'} ${verb}.`, 'ok');
+    if (bad.length) setFailed(bad);
+    else onClose();
+  };
+
+  if (failed) {
+    return (
+      <Modal title={`${failed.length} not done`} onClose={onClose} footer={<button className="btn btn-primary" onClick={onClose}>Close</button>}>
+        <div className="space-y-2 text-sm">
+          <p className="text-muted">{rs.length - failed.length} went through. These did not:</p>
+          <ul className="space-y-1">
+            {failed.map(({ r, error }) => (
+              <li key={r.id} className="rounded-md border border-danger/30 bg-danger-soft px-2 py-1">
+                <span className="font-mono">{r.staffId}</span> · {r.name} · {KIND_LABEL[r.kind]}<br /><span className="text-danger">{error}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal
+      title={`${title} ${rs.length} request${rs.length === 1 ? '' : 's'}`}
+      onClose={busy ? () => undefined : onClose}
+      wide
+      footer={<>
+        <button className="btn" disabled={busy} onClick={onClose}>Back</button>
+        <button className={cls('btn', mode === 'approve' ? 'btn-primary' : 'btn-danger')} disabled={busy || (mode === 'reject' && !note.trim()) || !!nextErr} onClick={go}>
+          {busy ? `Working… ${done} of ${rs.length}` : `${title} ${rs.length}`}
+        </button>
+      </>}
+    >
+      <div className="space-y-3 text-sm">
+        <ul className="max-h-56 divide-y divide-line overflow-y-auto rounded-md border border-line">
+          {rs.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-baseline gap-x-2 px-2 py-1">
+              <span className="font-mono text-xs">{r.staffId}</span>
+              <span className="font-medium">{r.name}</span>
+              <span className="text-xs text-muted">{KIND_LABEL[r.kind]} · {requestWhat(r)}</span>
+              {dated.includes(r) && <span className="ml-auto text-xs">{fmtDate(defaultDecisionDate(r))}{defaultDecisionDate(r) > todayYmd() && <span className="text-pme"> · scheduled</span>}</span>}
+            </li>
+          ))}
+        </ul>
+        {mode === 'approve' && admin && <Notice kind="info">Your validation finishes each one, even if some steps are still waiting or rejected. Everyone concerned is told.</Notice>}
+        {dated.length > 0 && <Notice kind="info">Transfers, resignations and postings use the date in each request (shown on the right), or today if it has none. A date after today waits as “Scheduled”. To use another date, validate that one on its own.</Notice>}
+        {noForm > 0 && <Notice>{noForm} confirmation{noForm === 1 ? ' has' : 's have'} no filled form uploaded yet. You can still go ahead.</Notice>}
+        {mode === 'reject' && !admin && <Notice kind="info">HO HRM sees your rejection and makes the final call.</Notice>}
+        {mode === 'undo' && <Notice>Each one is reversed as if you pressed its own Undo. Everyone concerned is told.</Notice>}
+        {trainees.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+            <Field label={`New designation for the ${trainees.length} trainee${trainees.length === 1 ? '' : 's'}`} htmlFor="bk-desig" error={next.designation || !nextOpts.length ? nextErr || undefined : undefined}>
+              <select id="bk-desig" className="input" value={next.designation} disabled={!nextOpts.length} onChange={(e) => setNext({ designation: e.target.value, program: '' })}>
+                <option value="">Choose…</option>
+                {nextOpts.map((d) => <option key={d.name}>{d.name}</option>)}
+              </select>
+            </Field>
+            {nextNeedsProgram && (
+              <Field label="PME / PMF" htmlFor="bk-prog">
+                <select id="bk-prog" className="input" value={next.program} onChange={(e) => setNext({ ...next, program: e.target.value })}>
+                  <option value="">Choose…</option>
+                  {PROGRAMS.map((p) => <option key={p}>{p}</option>)}
+                </select>
+              </Field>
+            )}
+          </div>
+        )}
+        {mode !== 'undo' && (
+          <Field label={mode === 'reject' ? 'Why? (required, same reason for all)' : 'Note (optional, same for all)'} htmlFor="bk-note">
+            <input id="bk-note" className="input" value={note} onChange={(e) => setNote(e.target.value)} />
           </Field>
         )}
       </div>

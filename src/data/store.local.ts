@@ -162,6 +162,9 @@ async function who(): Promise<{ a: Actor; s: Snapshot }> {
 }
 
 // ---------------------------------------------------------------- change events
+/** v2.4.33: bulk actions — the browser copy refreshes after each step anyway. */
+export const quietly = <T,>(fn: () => Promise<T>): Promise<T> => fn();
+
 export function subscribe(fn: Listener): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);

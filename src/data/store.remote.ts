@@ -129,9 +129,25 @@ async function poll() {
   }
 }
 
+let quiet = 0;
+let missed = false;
 async function changed() {
   cache = null;
+  if (quiet) { missed = true; return; }
   listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+}
+/** v2.4.33: run several actions with one screen refresh at the end (bulk actions on Requests). */
+export async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  quiet++;
+  try {
+    return await fn();
+  } finally {
+    quiet--;
+    if (!quiet && missed) {
+      missed = false;
+      listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- lifecycle & auth
