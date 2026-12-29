@@ -56,7 +56,8 @@ export function Shell() {
     seen.current = liveActivity.length;
   }, [liveActivity, toast]);
 
-  const items: { label: string; badge?: number; route: Route; show: boolean; match: (r: Route) => boolean }[] = [
+  // v2.4.34: the less-used pages sit under "More" on wide screens (the phone menu lists everything)
+  const items: { label: string; badge?: number; route: Route; show: boolean; match: (r: Route) => boolean; more?: boolean }[] = [
     { label: S.navHome, route: { page: 'home' }, show: true, match: (r) => r.page === 'home' || (me.role === 'BM' && r.page === 'office') },
     { label: S.navSearch, route: { page: 'search' }, show: manager, match: (r) => r.page === 'search' },
     { label: S.navSummaries, route: { page: 'summary', tab: 'region' }, show: manager, match: (r) => r.page === 'summary' },
@@ -64,14 +65,14 @@ export function Shell() {
     { label: 'Transfers', route: { page: 'transfers' }, show: true, match: (r) => r.page === 'transfers' },
     { label: 'Requests', badge: waiting, route: { page: 'requests' }, show: true, match: (r) => r.page === 'requests' },
     { label: 'Resignations', route: { page: 'resign' }, show: true, match: (r) => r.page === 'resign' },
-    { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations' },
+    { label: 'Probations', badge: dueProbations, route: { page: 'probations' }, show: canSeeProbations(me), match: (r) => r.page === 'probations', more: true },
     { label: 'Trainees', route: { page: 'inactive', tab: 'trainees' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab !== 'temp' }, // v2.4.14: one national trainee list
-    { label: 'Recruitment', route: { page: 'recruitment' }, show: canRecruit(me), match: (r) => r.page === 'recruitment' }, // v2.4.31
-    { label: 'Inactive staff', route: { page: 'inactive', tab: 'temp' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab === 'temp' },
-    { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity' },
-    { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin' },
-    { label: 'Permissions', route: { page: 'permissions' }, show: me.role === 'Admin', match: (r) => r.page === 'permissions' },
-    { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin' },
+    { label: 'Recruitment', route: { page: 'recruitment' }, show: canRecruit(me), match: (r) => r.page === 'recruitment', more: true }, // v2.4.31
+    { label: 'Inactive staff', route: { page: 'inactive', tab: 'temp' }, show: manager || me.role === 'BM', match: (r) => r.page === 'inactive' && r.tab === 'temp', more: true },
+    { label: S.navActivity, badge: me.role === 'Admin' && model.storage === 'database' ? model.unread : 0, route: { page: 'activity' }, show: manager && me.role !== 'HO', match: (r) => r.page === 'activity', more: true },
+    { label: S.navAdmin, route: { page: 'admin', tab: 'users' }, show: me.role === 'Admin', match: (r) => r.page === 'admin', more: true },
+    { label: 'Permissions', route: { page: 'permissions' }, show: me.role === 'Admin', match: (r) => r.page === 'permissions', more: true },
+    { label: 'Offices', route: { page: 'admin', tab: 'offices' }, show: me.role === 'HO', match: (r) => r.page === 'admin', more: true },
   ];
 
   return (
@@ -86,13 +87,14 @@ export function Shell() {
             <Mark small />
             <span className="hidden min-w-0 truncate font-display text-base font-semibold sm:inline xl:hidden">{S.appName}</span>
           </button>
-          <nav className="ml-2 hidden min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] xl:flex">
-            {items.filter((i) => i.show).map((i) => (
+          <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] xl:flex">
+            {items.filter((i) => i.show && !i.more).map((i) => (
               <button key={i.label} onClick={() => nav(i.route)} className={cls('inline-flex items-center whitespace-nowrap rounded-md px-2 py-1.5 text-[13px] font-medium 2xl:px-2.5 2xl:text-sm', i.match(route) ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
                 {i.label}{!!i.badge && <span className="chip ml-1 bg-danger px-1.5 text-white">{i.badge}</span>}
               </button>
             ))}
           </nav>
+          <MoreMenu items={items.filter((i) => i.show && i.more)} active={route} />
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {manager && (
               <button className="btn btn-ghost btn-sm xl:hidden" onClick={() => nav({ page: 'search' })} aria-label={S.navSearch}>
@@ -158,6 +160,43 @@ export function Shell() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** v2.4.34: "More ▾" — the less-used pages, with their badges added up on the button. */
+function MoreMenu({ items, active }: { items: { label: string; badge?: number; route: Route; match: (r: Route) => boolean }[]; active: Route }) {
+  const { nav } = useApp();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  if (!items.length) return null;
+  const on = items.find((i) => i.match(active));
+  const badge = items.reduce((n, i) => n + (i.badge ?? 0), 0);
+  return (
+    <div ref={box} className="relative hidden shrink-0 xl:block">
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu"
+        className={cls('inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1.5 text-[13px] font-medium 2xl:px-2.5 2xl:text-sm', on ? 'bg-brand-soft text-brand' : 'text-muted hover:text-ink')}>
+        {on ? on.label : 'More'}{badge > 0 && <span className="chip ml-0.5 bg-danger px-1.5 text-white">{badge}</span>}
+        <Icon name="chevron" className={cls('h-3.5 w-3.5 transition-transform', open ? '-rotate-90' : 'rotate-90')} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute left-0 top-full z-50 mt-1 min-w-[12rem] rounded-lg border border-line bg-surface p-1 text-ink shadow-xl">
+          {items.map((i) => (
+            <button key={i.label} role="menuitem" onClick={() => { nav(i.route); setOpen(false); }}
+              className={cls('flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-1.5 text-left text-sm', i.match(active) ? 'bg-brand-soft font-medium text-brand' : 'hover:bg-sunken')}>
+              {i.label}{!!i.badge && <span className="chip bg-danger px-1.5 text-white">{i.badge}</span>}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
