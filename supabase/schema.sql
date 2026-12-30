@@ -1836,6 +1836,170 @@ begin
   perform app.log(a, 'REQUEST', o, null, '[]', 'Cancelled: ' || app.req_text(r) || case when n <> '' then ' · ' || n else '' end, r.id::text);
 end $$;
 
+-- ---- v2.4.36: edit a waiting or scheduled request ------------------------------------------------------------------
+/** Who may edit: HO HRM, whoever started it, and anyone with a step in its chain (HR&Admin of the Region, the HO admin for that kind). */
+create function app.can_edit_request(a app.actor, r app.requests) returns boolean language sql stable as $$
+  select a.role = 'Admin' or r.created_by_user = a.user_id
+    or exists (select 1 from jsonb_array_elements(r.steps) st where st->>'role' <> 'Admin' and app.matches(a, st->>'role', st->>'scope')) $$;
+
+create function app.req_field(p_kind text, k text) returns text language sql immutable as $$
+  select case k
+    when 'toDesignation' then 'Designation at new office' when 'toProgram' then 'Program' when 'effectiveDate' then 'Effective date'
+    when 'appliedOn' then 'Application date' when 'orderRef' then 'Office order no.' when 'note' then 'Note'
+    when 'reasonType' then 'Reason' when 'reason' then case when p_kind = 'EXTEND' then 'Why extended' else 'Reason details' end
+    when 'resignType' then 'Type' when 'suggestedOn' then 'Suggested effective date' when 'effectiveOn' then 'Effective date (last working day)'
+    when 'from' then case when p_kind = 'STAFFID' then 'Old Staff ID' else 'First day' end
+    when 'to' then case when p_kind = 'STAFFID' then 'New Staff ID' else 'Last day' end
+    when 'type' then 'Leave type' when 'category' then 'Leave reason' when 'date' then case when p_kind = 'REJOIN' then 'Rejoining date' else 'Effective date' end
+    when 'designation' then 'Designation' when 'months' then 'Months' when 'newEnd' then 'Training ends'
+    when 'staffId' then 'Staff ID' when 'name' then 'Name' when 'program' then 'Program' when 'joinedOn' then 'Joining date'
+    when 'employment' then 'Employment' when 'probationMonths' then 'Probation months' when 'gender' then 'Gender' when 'district' then 'Home district'
+    when 'traineeId' then 'Trainee ID' when 'trainingStart' then 'Training from' when 'trainingEnd' then 'Training to' when 'contractEnd' then 'Contract ends'
+    when 'dob' then 'Date of birth' when 'remarks' then 'Remarks' when 'confirmedOn' then 'Confirmed on'
+    else k end $$;
+
+/** What changed between two payloads, as [{field, from, to}] (empty and missing count as the same). */
+create function app.payload_changes(p_kind text, o jsonb, n jsonb) returns jsonb language sql immutable as $$
+  select coalesce(jsonb_agg(jsonb_build_object('field', app.req_field(p_kind, x.k), 'from', coalesce(o->>x.k, ''), 'to', coalesce(n->>x.k, ''))), '[]')
+  from (select jsonb_object_keys(o) k union select jsonb_object_keys(n)) x
+  where x.k not in ('requestedBy', 'scheduledBy', 'edits', 'direct', 'prev', 'fromDesignation', 'oldEnd', 'id', 'training', 'probationEnd')
+    and coalesce(o->>x.k, '') is distinct from coalesce(n->>x.k, '') $$;
+
+/** v2.4.36: change the details of a waiting (or scheduled) request. Approvals already given stay; everyone concerned is told what changed. */
+create function public.api_request_edit(p_token text, p_id uuid, p_input jsonb) returns jsonb
+language plpgsql security definer set search_path = app, public as $$
+declare a app.actor := app.actor(p_token); r app.requests; i jsonb := coalesce(p_input, '{}'); o app.offices; t app.offices; cur app.staff;
+  p jsonb; ch jsonb; tid text; d text; np text; rt text; rs text; ty text; ap date; eff date; m int; v jsonb; dd app.staff; dofc text; txt text;
+  sched boolean; td date := app.today();
+begin
+  select * into r from app.requests where id = p_id for update;
+  if r.id is null then perform app.fail('Request not found.'); end if;
+  if r.status not in ('Pending', 'Scheduled') then perform app.fail('This request is already ' || lower(r.status) || '. Only waiting or scheduled requests can be edited.'); end if;
+  if r.kind in ('CONFIRM', 'UNDO') then perform app.fail('There is nothing to edit on this request.'); end if;
+  if not app.can_edit_request(a, r) then perform app.fail('Only the person who started this request, the people who validate it and HO HRM can edit it.'); end if;
+  sched := r.status = 'Scheduled';
+  select * into o from app.offices where id = r.office_id;
+  if r.staff_ref is not null then select * into cur from app.staff where id = r.staff_ref; end if;
+  if r.kind <> 'HIRE' and (cur.id is null or (cur.status <> 'Active' and r.kind <> 'REJOIN')) then
+    perform app.fail(r.name || ' is no longer on the active roster. Cancel this request instead.');
+  end if;
+  p := r.payload; tid := r.to_office_id;
+
+  if r.kind in ('TRANSFER', 'POSTING') then
+    select * into t from app.offices where id = coalesce(nullif(i->>'toOfficeId', ''), r.to_office_id);
+    if t.id is null then perform app.fail('Choose the ' || case when r.kind = 'POSTING' then 'branch of the posting.' else 'destination office.' end); end if;
+    if not t.is_active then perform app.fail('That office is closed.'); end if;
+    if r.kind = 'TRANSFER' and t.id = r.office_id then perform app.fail('Choose a different office.'); end if;
+    d := btrim(coalesce(i->>'toDesignation', ''));
+    if d = '' or (r.kind = 'POSTING' and d = 'Trainee') then perform app.fail('Choose the designation.'); end if;
+    if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list.'); end if;
+    eff := nullif(i->>'effectiveDate', '')::date;
+    if (sched or r.kind = 'POSTING') and eff is null then perform app.fail('Choose the effective date.'); end if;
+    if r.kind = 'TRANSFER' then
+      ap := nullif(i->>'appliedOn', '')::date;
+      if ap is null and coalesce(r.payload->>'appliedOn', '') <> '' then perform app.fail('Choose the application date.'); end if;
+      if ap > td then perform app.fail('The application date cannot be in the future.'); end if;
+      if eff < ap then perform app.fail('The effective date cannot be before the application date.'); end if;
+      p := p || jsonb_build_object('toDesignation', d, 'appliedOn', ap, 'effectiveDate', eff,
+        'orderRef', app.norm(coalesce(i->>'orderRef', '')), 'note', btrim(coalesce(i->>'note', '')));
+    else
+      np := coalesce(i->>'toProgram', '');
+      if np not in ('', 'PME', 'PMF', 'UNITED') then np := ''; end if;
+      if np = '' and app.needs_program(d) then perform app.fail('Choose PME, PMF or UNITED for a ' || d || '.'); end if;
+      if not app.needs_program(d) then np := ''; end if;
+      p := p || jsonb_build_object('toDesignation', d, 'toProgram', np, 'effectiveDate', eff, 'note', btrim(coalesce(i->>'note', '')));
+    end if;
+    tid := t.id;
+
+  elsif r.kind = 'RESIGN' then
+    rt := coalesce(i->>'reasonType', ''); rs := btrim(coalesce(i->>'reason', ''));
+    if rt not in ('Resigned', 'Terminated', 'Dismissed', 'On Hold', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other') then perform app.fail('Choose the reason.'); end if;
+    if rt = 'Other' and rs = '' then perform app.fail('Write the reason (needed for "Other").'); end if;
+    ty := case when rt in ('On Hold', 'Suspended') then 'Temporary' else 'Normal' end;
+    ap := nullif(i->>'appliedOn', '')::date;
+    if ap is null and coalesce(r.payload->>'appliedOn', '') <> '' then perform app.fail('Choose the application date.'); end if;
+    if ap > td then perform app.fail('The application date cannot be in the future.'); end if;
+    p := p || jsonb_build_object('reasonType', rt, 'reason', rs, 'resignType', ty, 'appliedOn', ap);
+    if sched then
+      eff := nullif(i->>'effectiveOn', '')::date;
+      if eff is null then perform app.fail('Choose the effective date (last working day).'); end if;
+      if eff < ap then perform app.fail('The effective date cannot be before the application date.'); end if;
+      p := p || jsonb_build_object('effectiveOn', eff);
+    else
+      eff := nullif(i->>'suggestedOn', '')::date;
+      if eff < ap then perform app.fail('The effective date cannot be before the application date.'); end if;
+      p := p || jsonb_build_object('suggestedOn', eff);
+    end if;
+
+  elsif r.kind = 'LEAVE' then
+    p := p || app.check_leave(cur, jsonb_build_object('from', i->>'from', 'to', i->>'to', 'type', i->>'type', 'category', i->>'category', 'note', i->>'note'),
+      nullif(r.payload->>'id', '')::uuid, r.id);
+
+  elsif r.kind = 'REMOVE' then
+    rt := coalesce(i->>'reason', ''); rs := btrim(coalesce(i->>'note', ''));
+    if rt not in ('Added by mistake', 'Terminated', 'Dismissed', 'Suspended', 'Retired', 'Contract Ended', 'Death', 'Absconded', 'Other') then perform app.fail('Choose a reason.'); end if;
+    if rt = 'Other' and rs = '' then perform app.fail('Write a note for "Other".'); end if;
+    if coalesce(i->>'date', '') = '' then perform app.fail('Choose the effective date.'); end if;
+    p := p || jsonb_build_object('reason', rt, 'note', rs, 'date', (i->>'date')::date);
+
+  elsif r.kind = 'REJOIN' then
+    select * into t from app.offices where id = coalesce(nullif(i->>'toOfficeId', ''), r.to_office_id, r.office_id);
+    if t.id is null then perform app.fail('Office not found.'); end if;
+    if not t.is_active then perform app.fail('That office is closed.'); end if;
+    d := btrim(coalesce(i->>'designation', ''));
+    if not app.allowed_designation(t, d) then perform app.fail('"' || d || '" is not on the ' || t.type || ' designation list. Choose the designation.'); end if;
+    eff := coalesce(nullif(i->>'date', '')::date, td);
+    if eff > td then perform app.fail('The rejoining date cannot be in the future.'); end if;
+    if eff < cur.removed_on then perform app.fail('The rejoining date cannot be before the resignation (' || app.fmt_date(cur.removed_on) || ').'); end if;
+    p := p || jsonb_build_object('designation', d, 'date', eff);
+    tid := case when t.id <> r.office_id then t.id end;
+
+  elsif r.kind = 'EXTEND' then
+    m := coalesce(nullif(i->>'months', '')::int, 0); rs := btrim(coalesce(i->>'reason', ''));
+    if m < 1 or m > 6 then perform app.fail('Extend by 1 to 6 months.'); end if;
+    if rs = '' then perform app.fail('Write why the training is extended.'); end if;
+    p := p || jsonb_build_object('months', m, 'reason', rs, 'newEnd', ((r.payload->>'oldEnd')::date + (m * interval '1 month'))::date);
+
+  elsif r.kind = 'STAFFID' then
+    d := btrim(coalesce(i->>'to', ''));
+    if d = '' then perform app.fail('Write the new Staff ID.'); end if;
+    if d = r.payload->>'from' then perform app.fail('The new Staff ID is the same as the old one.'); end if;
+    perform app.check_staff_id(d, cur.id);
+    p := p || jsonb_build_object('to', d);
+
+  elsif r.kind = 'HIRE' then
+    v := app.validate_staff(o, r.payload || i, null);
+    if v->>'joinedOn' = '' then perform app.fail('The joining date is required for a new hire.'); end if;
+    select * into dd from app.staff where staff_id = v->>'staffId' and lower(v->>'staffId') <> 'missing id'
+      and not (status = 'Removed' and removed_reason = 'Added by mistake') order by (status = 'Active') desc limit 1;
+    if dd.id is not null then
+      select app.label(x) into dofc from app.offices x where x.id = dd.office_id;
+      perform app.fail('Staff ID ' || (v->>'staffId') || ' already belongs to ' || dd.name || ' (' || dd.designation || ', ' || dofc || '). Enter the correct Staff ID.');
+    end if;
+    if lower(v->>'staffId') <> 'missing id' and exists (select 1 from app.requests q where q.kind = 'HIRE' and q.status = 'Pending' and q.staff_id = v->>'staffId' and q.id <> r.id) then
+      perform app.fail('Staff ID ' || (v->>'staffId') || ' is already waiting as another new hire. Enter the correct Staff ID.');
+    end if;
+    p := (r.payload - array(select jsonb_object_keys(v))) || v;
+  end if;
+
+  ch := app.payload_changes(r.kind, r.payload, p);
+  if tid is distinct from r.to_office_id then
+    ch := jsonb_build_array(jsonb_build_object('field', case when r.kind = 'REJOIN' then 'Rejoins at' when r.kind = 'POSTING' then 'Posted to' else 'To office' end,
+      'from', coalesce((select app.label(x) from app.offices x where x.id = coalesce(r.to_office_id, r.office_id)), ''),
+      'to', coalesce((select app.label(x) from app.offices x where x.id = coalesce(tid, r.office_id)), ''))) || ch;
+  end if;
+  if jsonb_array_length(ch) = 0 then perform app.fail('Nothing changed.'); end if;
+  p := p || jsonb_build_object('edits', coalesce(r.payload->'edits', '[]') || jsonb_build_array(jsonb_build_object('by', app.actor_label(a), 'byUser', a.user_id, 'at', app.iso(now()), 'changes', ch)));
+  update app.requests set payload = p, to_office_id = tid,
+    staff_id = case when r.kind = 'HIRE' then v->>'staffId' else staff_id end, name = case when r.kind = 'HIRE' then v->>'name' else name end,
+    designation = case when r.kind = 'HIRE' then v->>'designation' else designation end, program = case when r.kind = 'HIRE' then v->>'program' else program end
+  where id = r.id returning * into r;
+  select string_agg((c->>'field') || ': ' || coalesce(nullif(c->>'from', ''), '—') || ' → ' || coalesce(nullif(c->>'to', ''), '—'), '; ') into txt from jsonb_array_elements(ch) c;
+  perform app.notify_all(r, app.actor_label(a) || ' edited the ' || app.req_text(r) || ' · ' || txt, a);
+  perform app.log(a, 'REQUEST', o, cur, ch, 'Request edited: ' || app.req_text(r) || '.', r.id::text, case when tid is not null then (select x from app.offices x where x.id = tid) end);
+  return app.j_request(r);
+end $$;
+
 /** HO HRM: reverse a finished request (the Thanos snap, backwards). */
 /** v2.4.28: the undo itself, also run when HO HRM approves an UNDO request (p_token is only needed to undo new leave). */
 create function app.undo_request(a app.actor, p_id uuid, p_token text default null) returns void language plpgsql as $$

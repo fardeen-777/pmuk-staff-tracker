@@ -8,10 +8,11 @@ import { canDeleteRecords, type DeletedKind, type DeletedRec, type Leave, type S
 import { useApp } from '../state';
 import { Icon } from './ui';
 import { RequestDecision, type DecisionMode } from './StaffDialogs';
+import { EditRequestDialog } from './EditRequest';
 import { IdLink, OfficeLink, PersonLink } from './Links';
 import { isHeadOffice } from '../data/scope';
 import type { RequestKind, StaffRequest } from '../data/types';
-import { canCancel, KIND_LABEL, myWaitingStep, progress, requestWhat, STATUS_CHIP, STATUS_LABEL } from '../lib/requests';
+import { canCancel, canEditRequest, KIND_LABEL, myWaitingStep, progress, requestWhat, STATUS_CHIP, STATUS_LABEL } from '../lib/requests';
 import { cls, fmtDate, fmtDateTime } from '../lib/util';
 
 export type RecStatus = 'Done' | 'Scheduled' | 'Waiting' | 'Rejected' | 'Cancelled' | 'Undone' | 'Deleted';
@@ -53,10 +54,12 @@ export function RequestRecords({ list, empty, showKind }: { list: StaffRequest[]
   const me = model.me;
   const admin = me.role === 'Admin';
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
+  const [editing, setEditing] = useState<StaffRequest | null>(null);
   const acts = (r: StaffRequest) => (
     <div className="flex flex-nowrap gap-1">
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm btn-primary" onClick={() => setDeciding({ r, mode: 'approve' })}><Icon name="check" className="h-3.5 w-3.5" /> {admin ? 'Validate' : 'Approve'}</button>}
       {r.status === 'Pending' && (admin || myWaitingStep(me, r)) && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'reject' })}>{r.kind === 'CONFIRM' ? 'No' : 'Reject'}</button>}
+      {canEditRequest(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setEditing(r)} aria-label={`Edit request for ${r.name}`}><Icon name="edit" className="h-3.5 w-3.5" /> Edit</button>}
       {r.status === 'Pending' && !admin && canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel</button>}
       {(r.status === 'Approved' || r.status === 'Scheduled') && admin && r.kind !== 'UNDO' && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })} aria-label={`Undo for ${r.name}`}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
       {canDel && r.status !== 'Pending' && r.status !== 'Scheduled' && <DeleteRecordButton kind="REQUEST" refId={r.id} what={`${KIND_LABEL[r.kind].toLowerCase()} record of ${r.name}`} />}
@@ -94,6 +97,7 @@ export function RequestRecords({ list, empty, showKind }: { list: StaffRequest[]
         </table>
       </div>
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
+      {editing && <EditRequestDialog r={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }

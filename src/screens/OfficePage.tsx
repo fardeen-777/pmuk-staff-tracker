@@ -4,6 +4,7 @@ import * as store from '../data/store';
 import { useAction, useApp } from '../state';
 import { Field, Icon, Modal, Notice, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
 import { RejoinDialog, LeaveDialog, RequestDecision, ResignDialog, TransferDialog, type DecisionMode } from '../components/StaffDialogs';
+import { EditRequestDialog } from '../components/EditRequest';
 import { canEditRemarks, canEditRoster, canRestore, canReview, canStartHire, canStartLeave, canStartResign, canStartRoster, canStartTransfer, signsIn } from '../data/scope';
 import { isTrainee, needsProgram } from '../data/designations';
 import { OFFICE_LEVEL, PROGRAMS, REMOVE_REASONS, type Employment, type Office, type Program, type Staff, type StaffRequest, type Transfer, isOnHold } from '../data/types';
@@ -11,7 +12,7 @@ import { OfficeComments, RemarksDialog } from '../components/OfficeExtras';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { cls, fmtDate, fmtDateTime, isPmePart, joinedFromId, joinedKey, staffIdWarning, todayYmd } from '../lib/util';
 import { activeLeaveMap, leaveStatus, leaveText, recentTransferIn, remarksWithLeave } from '../lib/leave';
-import { canCancel, isOverdue, myWaitingStep, openRequestMap, pendingByStaff, probationRemark, progress, requestRemark } from '../lib/requests';
+import { canCancel, canEditRequest, isOverdue, myWaitingStep, openRequestMap, pendingByStaff, probationRemark, progress, requestRemark } from '../lib/requests';
 import { OfficeConfirmations } from '../components/ConfirmForms';
 import { downloadXlsx, fileStamp, safeName } from '../lib/excel';
 import { S } from '../strings';
@@ -55,6 +56,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
   const [onLeave, setOnLeave] = useState<Staff | null>(null);
   const [resigning, setResigning] = useState<Staff | null>(null);
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
+  const [editing, setEditing] = useState<StaffRequest | null>(null);
   const [restoring, setRestoring] = useState<Staff | null>(null);
   const [confirmReview, setConfirmReview] = useState(false);
   const [showBreakdown, setShowBreakdown] = useState(openBreakdown);
@@ -285,6 +287,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
                 <span className="flex gap-1">
                   {(admin || myWaitingStep(me, r)) && <button className="btn btn-sm btn-primary" onClick={() => setDeciding({ r, mode: 'approve' })}><Icon name="check" className="h-3.5 w-3.5" /> {admin ? 'Validate' : 'Approve'}</button>}
                   {(admin || myWaitingStep(me, r)) && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'reject' })}>Reject</button>}
+                  {canEditRequest(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setEditing(r)} aria-label={`Edit request for ${r.name}`}><Icon name="edit" className="h-3.5 w-3.5" /> Edit</button>}
                   {!admin && canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel</button>}
                 </span>
               </li>
@@ -527,6 +530,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
       {onLeave && <LeaveDialog staff={onLeave} onClose={() => setOnLeave(null)} />}
       {resigning && <ResignDialog staff={resigning} onClose={() => setResigning(null)} />}
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
+      {editing && <EditRequestDialog r={editing} onClose={() => setEditing(null)} />}
       {remarking && <RemarksDialog s={remarking} onClose={() => setRemarking(null)} />}
       {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
       {undoingT && (

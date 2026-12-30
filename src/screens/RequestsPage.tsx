@@ -3,11 +3,12 @@ import { useAction, useApp, useKeep } from '../state';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { Icon, PageHead, ProgramChip, Stat, Tabs } from '../components/ui';
 import { BulkDecision, RequestDecision, type DecisionMode } from '../components/StaffDialogs';
+import { EditHistory, EditRequestDialog } from '../components/EditRequest';
 import { stepIsMine } from '../data/scope';
 import type { Actor, RequestKind, RequestStep, StaffRequest } from '../data/types';
 import { cls, fmtDate, fmtDateTime } from '../lib/util';
 import { downloadXlsx, fileStamp } from '../lib/excel';
-import { canCancel, isOverdue, KIND_CHIP, KIND_LABEL, myWaitingStep, OVERDUE_DAYS, progress, requestWhat, STATUS_CHIP, STATUS_LABEL, waitingForMe } from '../lib/requests';
+import { canCancel, canEditRequest, isOverdue, requestEdits, KIND_CHIP, KIND_LABEL, myWaitingStep, OVERDUE_DAYS, progress, requestWhat, STATUS_CHIP, STATUS_LABEL, waitingForMe } from '../lib/requests';
 
 type View = 'mine' | 'open' | 'done';
 const STEP_CHIP: Record<RequestStep['status'], string> = {
@@ -35,6 +36,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
   const [regionId, setRegion] = useKeep('requests.region', '');
   const [q, setQ] = useKeep('requests.q', '');
   const [deciding, setDeciding] = useState<{ r: StaffRequest; mode: DecisionMode } | null>(null);
+  const [editing, setEditing] = useState<StaffRequest | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<{ rs: StaffRequest[]; mode: DecisionMode } | null>(null);
 
@@ -147,6 +149,12 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
                     {r.undoneBy && <> · undone by {r.undoneBy}, {fmtDateTime(r.undoneAt!)}</>}
                     {r.decisionNote && <> · “{r.decisionNote}”</>}
                   </p>
+                  {requestEdits(r).length > 0 && (
+                    <details className="mt-1 text-xs">
+                      <summary className="cursor-pointer text-warn">Edited {requestEdits(r).length === 1 ? '' : `${requestEdits(r).length} times, last `}by {requestEdits(r).at(-1)!.by}</summary>
+                      <EditHistory r={r} />
+                    </details>
+                  )}
                 </div>
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -156,6 +164,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
                       <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'reject' })}>Reject</button>
                     </>
                   )}
+                  {canEditRequest(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setEditing(r)} aria-label={`Edit request for ${r.name}`}><Icon name="edit" className="h-3.5 w-3.5" /> Edit</button>}
                   {canCancel(me, r) && <button className="btn btn-ghost btn-sm" onClick={() => setDeciding({ r, mode: 'cancel' })}>Cancel request</button>}
                   {admin && (r.status === 'Approved' || r.status === 'Scheduled') && <button className="btn btn-sm" onClick={() => setDeciding({ r, mode: 'undo' })}><Icon name="undo" className="h-3.5 w-3.5" /> Undo</button>}
                 </div>
@@ -198,6 +207,7 @@ export function RequestsPage({ kind: initialKind }: { kind?: RequestKind }) {
         </div>
       )}
       {deciding && <RequestDecision r={deciding.r} mode={deciding.mode} onClose={() => setDeciding(null)} />}
+      {editing && <EditRequestDialog r={editing} onClose={() => setEditing(null)} />}
       {bulk && <BulkDecision rs={bulk.rs} mode={bulk.mode} onClose={() => { setBulk(null); setPicked(new Set()); }} />}
     </>
   );

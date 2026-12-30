@@ -32,6 +32,14 @@ export const canCancel = (me: Actor, r: StaffRequest) =>
   r.status === 'Pending' && (me.role === 'Admin' ||
     (r.createdByUser === me.userId && !r.steps.some((st) => (st.status === 'Approved' || st.status === 'Rejected') && st.byUser !== me.userId)));
 
+/** v2.4.36: edit a waiting or scheduled request — HO HRM, the starter, or anyone with a step in its chain. */
+export const canEditRequest = (me: Actor, r: StaffRequest) =>
+  (r.status === 'Pending' || r.status === 'Scheduled') && r.kind !== 'CONFIRM' && r.kind !== 'UNDO' &&
+  (me.role === 'Admin' || r.createdByUser === me.userId || r.steps.some((st) => st.role !== 'Admin' && stepIsMine(me, st)));
+
+export type RequestEdit = { by: string; byUser?: string; at: string; changes: { field: string; from: string; to: string }[] };
+export const requestEdits = (r: StaffRequest): RequestEdit[] => ((r.payload as unknown as { edits?: RequestEdit[] }).edits ?? []);
+
 export const OVERDUE_DAYS = 7;
 export const isOverdue = (r: StaffRequest) => r.status === 'Pending' && Date.now() - new Date(r.createdAt).getTime() > OVERDUE_DAYS * 86_400_000;
 

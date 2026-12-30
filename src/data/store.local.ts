@@ -959,6 +959,7 @@ export async function actOnRequest(id: string, approve: boolean, note: string, e
   return withdrawResignation(id, note);
 }
 export const cancelRequest = (id: string, note: string): Promise<void> => withdrawResignation(id, note);
+export const editRequest = async (_id: string, _input: Record<string, unknown>): Promise<void> => { throw new Error('Editing requests needs the online database.'); };
 export async function undoRequest(_id: string): Promise<void> {
   fail('Undo works in the database version.');
 }

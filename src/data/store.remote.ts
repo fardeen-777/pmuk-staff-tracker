@@ -363,6 +363,10 @@ export async function markCommentSeen(officeId: string): Promise<void> {
   await withToken('api_comment_seen', { p_office_id: officeId });
   listeners.forEach((l) => l({ source: 'local', newActivity: [] }));
 }
+/** v2.4.36: change the details of a waiting or scheduled request. */
+export async function editRequest(id: string, input: Record<string, unknown>): Promise<void> {
+  await act('api_request_edit', { p_id: id, p_input: input });
+}
 export async function cancelRequest(id: string, note: string): Promise<void> {
   await act('api_request_cancel', { p_id: id, p_note: note });
 }

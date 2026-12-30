@@ -59,6 +59,7 @@ export const restoreRecord = fwd('restoreRecord');
 export const extendTraining = fwd('extendTraining');
 export const actOnRequest = fwd('actOnRequest');
 export const cancelRequest = fwd('cancelRequest');
+export const editRequest = fwd('editRequest');
 export const undoRequest = fwd('undoRequest');
 export const quietly = fwd('quietly');
 export const undoTransfer = fwd('undoTransfer');
