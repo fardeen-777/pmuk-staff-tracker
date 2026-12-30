@@ -226,7 +226,7 @@ function Roster({ office, highlight, openBreakdown, openTab }: { office: Office;
         {(leaveStarter || leaveBy.has(s.id)) && <button className="btn btn-sm" onClick={() => setOnLeave(s)} aria-label={`Leave for ${s.name}`}><Icon name="calendar" className="h-3.5 w-3.5" /> {leaveStarter ? 'Leave' : 'View leave'}</button>}
         {!busy && canStartTransfer(me, office, s) && <button className="btn btn-sm" onClick={() => setMoving(s)} aria-label={`Transfer ${s.name}`}><Icon name="move" className="h-3.5 w-3.5" /> Transfer</button>}
         {!busy && canStartResign(me, office, s) && <button className="btn btn-sm" onClick={() => setResigning(s)} aria-label={`Resign ${s.name}`}><Icon name="logout" className="h-3.5 w-3.5" /> Resign</button>}
-        {!busy && starter && s.id !== me.staffRef && <button className="btn btn-sm text-danger" onClick={() => setRemoving(s)} aria-label={`${S.remove} ${s.name}`}><Icon name="trash" className="h-3.5 w-3.5" />{compact && ` ${S.remove}`}</button>}
+        {!busy && starter && s.id !== me.staffRef && <button className="btn btn-sm text-danger" onClick={() => setRemoving(s)} aria-label={`${isTrainee(s) ? 'Delete' : S.remove} ${s.name}`}><Icon name="trash" className="h-3.5 w-3.5" />{isTrainee(s) ? ' Delete' : compact && ` ${S.remove}`}</button>}
       </div>
     );
   };
@@ -792,7 +792,8 @@ function StaffForm({ office, staff, onClose }: { office: Office; staff: Staff | 
 }
 
 // ------------------------------------------------------------------ remove
-function RemoveDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
+export function RemoveDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
+  const trainee = isTrainee(s); // v2.4.37: shown as Delete for trainees
   const act = useAction();
   const { model } = useApp();
   const direct = model.me.role === 'Admin';
@@ -809,16 +810,18 @@ function RemoveDialog({ s, onClose }: { s: Staff; onClose: () => void }) {
   };
   return (
     <Modal
-      title={`${S.remove} ${s.name}`}
+      title={`${trainee ? 'Delete trainee' : S.remove} ${s.name}`}
       onClose={onClose}
       footer={<>
         <button className="btn" onClick={onClose}>{S.cancel}</button>
-        <button className="btn btn-danger" onClick={go}>{direct ? S.remove : 'Send to HO HRM'}</button>
+        <button className="btn btn-danger" onClick={go}>{direct ? (trainee ? 'Delete' : S.remove) : 'Send to HO HRM'}</button>
       </>}
     >
       <div className="space-y-3">
-        <p className="text-sm text-muted">{s.staffId} · {s.designation} · {s.program}. The record moves to the Removed tab and the person's login stops working; nothing is deleted.{!direct && ' HO HRM validates every removal first.'}</p>
-        <Notice kind="info">Remove is mainly for people added by mistake. Resigned? Use <strong>Resign</strong>. Moved to another office? Use <strong>Transfer</strong>.</Notice>
+        <p className="text-sm text-muted">{s.staffId} · {s.designation}{s.program ? ` · ${s.program}` : ''}. The record moves to the Removed tab and the person's login stops working; nothing is deleted.{!direct && ' HO HRM validates every removal first.'}</p>
+        {trainee
+          ? <Notice kind="info">Deletes the trainee from the trainee list. Added by mistake? Their Staff ID becomes free to use again. Left training? Choose the matching reason.</Notice>
+          : <Notice kind="info">Remove is mainly for people added by mistake. Resigned? Use <strong>Resign</strong>. Moved to another office? Use <strong>Transfer</strong>.</Notice>}
         <Field label={S.removeReason} htmlFor="r-reason" error={touched && !reason ? 'Choose a reason.' : undefined}>
           <select id="r-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)}>
             <option value="">Choose…</option>

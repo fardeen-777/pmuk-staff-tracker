@@ -8,7 +8,8 @@ import * as store from '../data/store';
 import { Field, Icon, Modal, Notice, PageHead, Stat, Tabs } from '../components/ui';
 import { IdLink, OfficeLink, PersonLink } from '../components/Links';
 import { RejoinDialog, RequestDecision } from '../components/StaffDialogs';
-import { isHeadOffice } from '../data/scope';
+import { canStartRoster, isHeadOffice } from '../data/scope';
+import { RemoveDialog } from './OfficePage';
 import { isTrainee } from '../data/designations';
 import { isGeneralHo, isOnHold, type Staff, type StaffRequest } from '../data/types';
 import { AddTraineeDialog, ExtendDialog, PostingDialog } from '../components/TraineeDialogs';
@@ -56,6 +57,10 @@ function InactiveList({ kind }: { kind: Kind }) {
   const [posting, setPosting] = useState<Staff | null>(null);
   const [extending, setExtending] = useState<Staff | null>(null);
   const canTrainee = kind === 'trainees' && (me.role === 'Admin' || (me.role === 'HO' && isGeneralHo(me.hoRoles)));
+  // v2.4.37: Delete a trainee (same as Remove on the office page: HO HRM at once, others wait for HO HRM)
+  const [deleting, setDeleting] = useState<Staff | null>(null);
+  const canDel = (s: Staff) => { const o = model.allOfficeById.get(s.officeId); return kind === 'trainees' && !!o && canStartRoster(me, o) && s.id !== me.staffRef; };
+  const removalWaiting = useMemo(() => new Set(model.requests.filter((r) => r.kind === 'REMOVE' && r.status === 'Pending' && r.staffRef).map((r) => r.staffRef!)), [model.requests]);
   const extCount = useMemo(() => extensionCounts(model.requests), [model.requests]);
   const openBy = useMemo(() => {
     const m = new Map<string, { posting?: typeof model.requests[number]; extend?: boolean; confirm?: boolean }>();
@@ -72,6 +77,7 @@ function InactiveList({ kind }: { kind: Kind }) {
   const temp = kind === 'temp';
   const noun = temp ? 'temporarily resigned or suspended' : 'trainee';
 
+  const actCol = canTrainee || (kind === 'trainees' && model.staff.some((s) => s.status === 'Active' && isTrainee(s) && canDel(s)));
   const mine = useMemo(() => model.staff.filter((s) => temp ? s.status === 'Removed' && isOnHold(s) : s.status === 'Active' && isTrainee(s)), [model.staff, temp]);
   const officeOf = (s: Staff) => model.allOfficeById.get(s.officeId);
   const regionName = (id?: string | null) => (id ? model.regionById.get(id)?.name.replace(/ Region$/, '') ?? '' : '');
@@ -170,7 +176,7 @@ function InactiveList({ kind }: { kind: Kind }) {
               <thead>
                 {temp
                   ? <tr><th className="w-px" /><th>Staff ID</th><th>Name</th><th>Designation</th><th>Office</th><th>Since</th><th>Reason</th></tr>
-                  : <tr>{canTrainee && <th className="w-px" />}<th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th><th>Remarks</th></tr>}
+                  : <tr>{actCol && <th className="w-px" />}<th>Staff ID</th><th>Name</th><th>Office</th><th>Joined</th><th>Training</th><th>Remarks</th></tr>}
               </thead>
               <tbody>
                 {rows.map((s) => {
@@ -204,14 +210,19 @@ function InactiveList({ kind }: { kind: Kind }) {
                   const busy = !!op.posting || !!op.extend;
                   return (
                     <tr key={s.id}>
-                      {canTrainee && (
+                      {actCol && (
                         <td className="whitespace-nowrap align-top">
                           <div className="flex flex-col gap-1">
-                            <button className="btn btn-sm" disabled={busy} onClick={() => setPosting(s)} aria-label={`Confirm posting of ${s.name}`}><Icon name="check" className="h-3.5 w-3.5" /> Confirm Posting</button>
-                            <div className="flex gap-1">
-                              <button className="btn btn-sm flex-1" disabled={busy || !s.trainingEnd} title={s.trainingEnd ? undefined : 'Set the training end date first (Edit)'} onClick={() => setExtending(s)}>Extend</button>
-                              <button className="btn btn-sm flex-1" disabled={busy || !!op.confirm} title={op.confirm ? 'A confirmation is already open' : 'Open the confirmation now, before training ends'} onClick={() => complete(s)}>Complete</button>
-                            </div>
+                            {canTrainee && <>
+                              <button className="btn btn-sm" disabled={busy} onClick={() => setPosting(s)} aria-label={`Confirm posting of ${s.name}`}><Icon name="check" className="h-3.5 w-3.5" /> Confirm Posting</button>
+                              <div className="flex gap-1">
+                                <button className="btn btn-sm flex-1" disabled={busy || !s.trainingEnd} title={s.trainingEnd ? undefined : 'Set the training end date first (Edit)'} onClick={() => setExtending(s)}>Extend</button>
+                                <button className="btn btn-sm flex-1" disabled={busy || !!op.confirm} title={op.confirm ? 'A confirmation is already open' : 'Open the confirmation now, before training ends'} onClick={() => complete(s)}>Complete</button>
+                              </div>
+                            </>}
+                            {canDel(s) && (removalWaiting.has(s.id)
+                              ? <span className="chip bg-warn-soft text-warn">Delete waiting for HO HRM</span>
+                              : <button className="btn btn-sm text-danger" disabled={busy} onClick={() => setDeleting(s)} aria-label={`Delete ${s.name}`}><Icon name="trash" className="h-3.5 w-3.5" /> Delete</button>)}
                           </div>
                         </td>
                       )}
@@ -252,6 +263,7 @@ function InactiveList({ kind }: { kind: Kind }) {
       </div>
       {rejoining && <RejoinDialog staff={rejoining} onClose={() => setRejoining(null)} />}
       {posting && <PostingDialog staff={posting} onClose={() => setPosting(null)} />}
+      {deleting && <RemoveDialog s={deleting} onClose={() => setDeleting(null)} />}
       {extending && <ExtendDialog staff={extending} times={extCount.get(extending.id) ?? 0} onClose={() => setExtending(null)} />}
     </>
   );
