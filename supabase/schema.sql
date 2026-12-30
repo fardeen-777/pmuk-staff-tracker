@@ -902,6 +902,7 @@ begin
   select * into cur from app.staff where id = p_ref for update;
   if cur.id is null then perform app.fail('Staff record not found.'); end if;
   if cur.status <> 'Removed' then perform app.fail('This person is already active.'); end if;
+  perform app.check_staff_id(cur.staff_id, cur.id);  -- v2.4.35: the ID may have been given to someone else
   o := app.editable_office(cur.office_id, a);
   was := cur.removed_reason;
   update app.staff set status = 'Active', removed_reason = null, removed_note = null, removed_on = null, removed_by = null,
@@ -1458,7 +1459,8 @@ begin
   if not app.can_start(a, o, 'HIRE') then perform app.fail(case when not o.is_active then 'This office is deactivated.' else app.start_rule('HIRE') end); end if;
   v := app.validate_staff(o, p_input, null);
   if v->>'joinedOn' = '' then perform app.fail('The joining date is required for a new hire.'); end if;
-  select * into d from app.staff where staff_id = v->>'staffId' and lower(v->>'staffId') <> 'missing id' order by (status = 'Active') desc limit 1;
+  select * into d from app.staff where staff_id = v->>'staffId' and lower(v->>'staffId') <> 'missing id'
+    and not (status = 'Removed' and removed_reason = 'Added by mistake') order by (status = 'Active') desc limit 1;  -- v2.4.35: a wrong entry frees its ID
   if d.id is not null then
     select app.label(x) into dofc from app.offices x where x.id = d.office_id;
     perform app.fail('Staff ID ' || (v->>'staffId') || ' already belongs to ' || d.name || ' (' || d.designation || ', ' || dofc || ')'
@@ -1646,7 +1648,8 @@ declare o app.offices; t app.offices; cur app.staff; s app.staff; tr app.transfe
 begin
   select * into o from app.offices where id = r.office_id;
   if r.kind = 'HIRE' then
-    select * into d from app.staff where staff_id = r.staff_id and lower(r.staff_id) <> 'missing id' order by (status = 'Active') desc limit 1;
+    select * into d from app.staff where staff_id = r.staff_id and lower(r.staff_id) <> 'missing id'
+      and not (status = 'Removed' and removed_reason = 'Added by mistake') order by (status = 'Active') desc limit 1;
     if d.id is not null then
       select app.label(x) into dofc from app.offices x where x.id = d.office_id;
       perform app.fail('Staff ID ' || r.staff_id || ' now belongs to ' || d.name || ' (' || dofc || '). Reject this request and ask for the correct Staff ID.');
@@ -1913,6 +1916,7 @@ begin
     else
       if cur.status <> 'Removed' then perform app.fail(cur.name || ' is already back on the roster.'); end if;
       if not o.is_active then perform app.fail('The office is closed; reopen it first.'); end if;
+      perform app.check_staff_id(cur.staff_id, cur.id);  -- v2.4.35
       update app.staff set status = 'Active', removed_reason = null, removed_note = null, removed_on = null, removed_by = null,
         updated_at = now(), updated_by = app.actor_label(a) where id = cur.id returning * into cur;
       perform app.stamp(o.id, a);
